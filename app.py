@@ -14,6 +14,7 @@ from openpyxl import Workbook, load_workbook
 import pandas as pd
 import requests
 from urllib.parse import urlparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 app = Flask(__name__)
 app.secret_key = os.environ.get('SECRET_KEY', 'dev-secret')
@@ -132,11 +133,6 @@ def send_path(path: Path, download_name=None):
         as_attachment=True,
         download_name=file_name
     )
-
-
-@app.route('/health')
-def health():
-    return {'status': 'ok'}, 200
 
 @app.route('/')
 def home():
@@ -415,16 +411,26 @@ def process_url_images_job(job_id, src, d):
             message=f'Processing images... 0 / {total}'
         )
 
-        for idx, record in enumerate(unique_records, 1):
+        processed_count = 0
+        downloaded_count = 0
+        failed_count = 0
+
+        counter_lock = threading.Lock()
+        name_lock = threading.Lock()
+
+        MAX_WORKERS = 12
+
+        def download_one_image(index, record):
             url = record['url']
             preferred_name = record['name']
 
             try:
                 response = requests.get(
                     url,
-                    timeout=25,
+                    timeout=(5, 15),
                     allow_redirects=True
                 )
+
                 response.raise_for_status()
 
                 content_type = response.headers.get(
@@ -442,55 +448,135 @@ def process_url_images_job(job_id, src, d):
                 ):
                     raise ValueError('Not an image')
 
-                ext = get_image_extension(url, response)
+                ext = get_image_extension(
+                    url,
+                    response
+                )
 
                 if preferred_name:
                     base = f'{preferred_name}{ext}'
                 else:
-                    url_name = Path(urlparse(url).path).name
-                    base = secure_filename(url_name)
+                    url_name = Path(
+                        urlparse(url).path
+                    ).name
+
+                    base = secure_filename(
+                        url_name
+                    )
 
                     if not base:
-                        base = f'image_{idx}{ext}'
+                        base = f'image_{index}{ext}'
 
                     if not os.path.splitext(base)[1]:
                         base += ext
 
-                stem, suffix = os.path.splitext(base)
+                stem, suffix = os.path.splitext(
+                    base
+                )
 
                 if not suffix:
                     suffix = ext
 
                 original_base = f'{stem}{suffix}'
-                count = used.get(original_base, 0)
-                used[original_base] = count + 1
 
-                if count:
-                    base = f'{stem}_{count + 1}{suffix}'
+                with name_lock:
+                    count = used.get(
+                        original_base,
+                        0
+                    )
 
-                (imgdir / base).write_bytes(response.content)
-                downloaded_count += 1
+                    used[original_base] = count + 1
 
-            except Exception as e:
-                failed_count += 1
-                failed.append(
-                    f"{preferred_name or url} :: {e}"
+                    if count:
+                        base = (
+                            f'{stem}_'
+                            f'{count + 1}'
+                            f'{suffix}'
+                        )
+
+                save_path = imgdir / base
+
+                save_path.write_bytes(
+                    response.content
                 )
 
-            percent = round((idx / total) * 100) if total else 100
+                return {
+                    'success': True,
+                    'name': base,
+                    'url': url
+                }
 
-            set_job_progress(
-                job_id,
-                status='processing',
-                phase='images',
-                total=total,
-                processed=idx,
-                downloaded=downloaded_count,
-                failed=failed_count,
-                missing=len(dict.fromkeys(missing)),
-                percent=percent,
-                message=f'Processing images... {idx} / {total}'
-            )
+            except Exception as e:
+                return {
+                    'success': False,
+                    'name': preferred_name,
+                    'url': url,
+                    'error': str(e)
+                }
+
+        with ThreadPoolExecutor(
+            max_workers=MAX_WORKERS
+        ) as executor:
+
+            futures = {
+                executor.submit(
+                    download_one_image,
+                    idx,
+                    record
+                ): record
+
+                for idx, record in enumerate(
+                    unique_records,
+                    1
+                )
+            }
+
+            for future in as_completed(futures):
+                result = future.result()
+
+                with counter_lock:
+                    processed_count += 1
+
+                    if result['success']:
+                        downloaded_count += 1
+                    else:
+                        failed_count += 1
+
+                        failed.append(
+                            f"{result['name'] or result['url']} :: "
+                            f"{result['error']}"
+                        )
+
+                    percent = (
+                        round(
+                            (
+                                processed_count /
+                                total
+                            ) * 100
+                        )
+                        if total
+                        else 100
+                    )
+
+                    set_job_progress(
+                        job_id,
+                        status='processing',
+                        phase='images',
+                        total=total,
+                        processed=processed_count,
+                        downloaded=downloaded_count,
+                        failed=failed_count,
+                        missing=len(
+                            dict.fromkeys(
+                                missing
+                            )
+                        ),
+                        percent=percent,
+                        message=(
+                            f'Processing images... '
+                            f'{processed_count} / {total}'
+                        )
+                    )
 
         image_files = [
             p for p in imgdir.iterdir()

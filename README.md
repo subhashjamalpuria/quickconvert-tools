@@ -250,3 +250,15 @@ rm -rf work
 ```
 
 The current version uses system temporary directories instead.
+
+cd /Users/capturingmoments/Downloads/quickconvert_render_ready
+
+python3 -m venv .venv
+
+source .venv/bin/activate
+
+python3 -m pip install --upgrade pip
+
+python3 -m pip install -r requirements.txt
+
+python3 app.py
