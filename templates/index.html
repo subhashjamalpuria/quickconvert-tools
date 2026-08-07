@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>QuickConvert Tools</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header><div class="brand">QuickConvert</div><div class="sub">PDF & File Tools</div></header>
+<main>
+  <section class="hero"><h1>All-in-one PDF & File Toolkit</h1><p>Convert, organize, compress, protect and download files. Temporary files are deleted after download.</p></section>
+  {% for group, items in groups.items() %}
+  <section class="group"><h2>{{group}}</h2><div class="grid">
+    {% for slug,name in items %}<a class="card" href="{{url_for('tool',slug=slug)}}"><div class="ico">▣</div><div><b>{{name}}</b><small>Open tool</small></div></a>{% endfor %}
+  </div></section>
+  {% endfor %}
+</main>
+<footer>Files are processed temporarily and are not intended for permanent storage.</footer>
+</body></html>

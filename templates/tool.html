@@ -1,0 +1,1292 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ name }} - QuickConvert</title>
+
+    <style>
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            font-family: Arial, Helvetica, sans-serif;
+            background: #f5f7fb;
+            color: #15171a;
+        }
+
+        .topbar {
+            height: 72px;
+            background: #fff;
+            border-bottom: 1px solid #e3e7ef;
+            display: flex;
+            align-items: center;
+        }
+
+        .topbar-inner {
+            width: 1080px;
+            max-width: calc(100% - 40px);
+            margin: auto;
+            display: flex;
+            align-items: center;
+        }
+
+        .brand {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            text-decoration: none;
+            color: #171717;
+            font-size: 21px;
+            font-weight: 700;
+        }
+
+        .brand-icon {
+            width: 30px;
+            height: 30px;
+            border-radius: 9px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #4263eb;
+            color: #fff;
+            font-size: 14px;
+        }
+
+        .page-title {
+            margin-left: 18px;
+            padding-left: 18px;
+            border-left: 1px solid #e5e7eb;
+            color: #64748b;
+            font-size: 14px;
+        }
+
+        .all-tools-link {
+            margin-left: auto;
+            color: #27364d;
+            text-decoration: none;
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .tool-page {
+            width: 860px;
+            max-width: calc(100% - 30px);
+            margin: 48px auto;
+        }
+
+        .tool-heading {
+            text-align: center;
+            margin-bottom: 28px;
+        }
+
+        .private-badge {
+            display: inline-block;
+            padding: 6px 13px;
+            background: #ebfff3;
+            color: #15803d;
+            border: 1px solid #a7efc4;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 600;
+            margin-bottom: 14px;
+        }
+
+        .tool-heading h1 {
+            margin: 0;
+            font-size: 36px;
+            line-height: 1.2;
+            letter-spacing: -1px;
+        }
+
+        .tool-heading p {
+            width: 620px;
+            max-width: 100%;
+            margin: 12px auto 0;
+            color: #64748b;
+            line-height: 1.5;
+            font-size: 15px;
+        }
+
+        .tool-card {
+            width: 720px;
+            max-width: 100%;
+            margin: auto;
+            padding: 24px;
+            background: #fff;
+            border: 1px solid #e1e5eb;
+            border-radius: 18px;
+            box-shadow: 0 12px 35px rgba(31,45,61,.07);
+        }
+
+        .file-input { display: none; }
+
+        .upload-box {
+            min-height: 220px;
+            border: 1.5px solid #f2a515;
+            border-radius: 15px;
+            background: #fffaf0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            transition: .2s ease;
+        }
+
+        .upload-box.drag-over {
+            background: #fff3d9;
+            border-color: #e38b00;
+        }
+
+        .upload-icon {
+            width: 52px;
+            height: 52px;
+            border: 1px solid #ffd68c;
+            background: #fff;
+            border-radius: 13px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 25px;
+            color: #e48700;
+            margin-bottom: 16px;
+        }
+
+        .upload-box h3 {
+            margin: 0;
+            font-size: 19px;
+        }
+
+        .upload-box p {
+            margin: 8px 0 15px;
+            color: #718096;
+            font-size: 13px;
+        }
+
+        .select-btn {
+            padding: 10px 18px;
+            border: 1px solid #cfd6e2;
+            border-radius: 9px;
+            background: #fff;
+            font-weight: 600;
+            color: #344054;
+            cursor: pointer;
+        }
+
+        .select-btn:disabled {
+            opacity: .5;
+            cursor: not-allowed;
+        }
+
+        .selected-file-list {
+            display: none;
+            margin-top: 16px;
+            border: 1px solid #dde3ec;
+            border-radius: 12px;
+            overflow: hidden;
+        }
+
+        .selected-file-list.show { display: block; }
+
+        .selected-file-header {
+            min-height: 43px;
+            padding: 0 14px;
+            display: flex;
+            align-items: center;
+            background: #f9fafc;
+            border-bottom: 1px solid #e5e9f0;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        .clear-btn {
+            margin-left: auto;
+            border: 0;
+            background: none;
+            color: #dc2626;
+            cursor: pointer;
+            font-weight: 600;
+        }
+
+        .clear-btn:disabled {
+            opacity: .45;
+            cursor: not-allowed;
+        }
+
+        .selected-file-item {
+            padding: 12px 14px;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            border-bottom: 1px solid #eef1f5;
+        }
+
+        .selected-file-item:last-child { border-bottom: 0; }
+
+        .file-type {
+            min-width: 42px;
+            height: 38px;
+            padding: 0 7px;
+            border-radius: 8px;
+            background: #eef3ff;
+            color: #315bea;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .file-detail {
+            min-width: 0;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .file-detail strong {
+            display: block;
+            max-width: 570px;
+            overflow: hidden;
+            white-space: nowrap;
+            text-overflow: ellipsis;
+            color: #344054;
+            font-size: 13px;
+        }
+
+        .file-detail small {
+            margin-top: 3px;
+            color: #98a2b3;
+        }
+
+        .option-box { margin-top: 16px; }
+
+        .option-box label {
+            display: block;
+            margin-bottom: 6px;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        .option-box input,
+        .option-box select {
+            width: 100%;
+            height: 42px;
+            padding: 0 12px;
+            border: 1px solid #d6dce6;
+            border-radius: 8px;
+            background: #fff;
+        }
+
+        .progress-section {
+            display: none;
+            margin-top: 20px;
+            padding: 14px;
+            border: 1px solid #e0e5ee;
+            border-radius: 10px;
+            background: #fafbfc;
+        }
+
+        .progress-section.show { display: block; }
+
+        .progress-info {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 9px;
+            font-size: 13px;
+            font-weight: 600;
+        }
+
+        .progress-track {
+            width: 100%;
+            height: 10px;
+            background: #e5e9f0;
+            border-radius: 20px;
+            overflow: hidden;
+        }
+
+        .progress-bar {
+            width: 0;
+            height: 100%;
+            background: #316cf4;
+            border-radius: 20px;
+            transition: width .2s ease;
+        }
+
+        .status-message {
+            margin-top: 9px;
+            color: #667085;
+            font-size: 12px;
+        }
+
+        .status-success { color: #15803d; }
+        .status-error { color: #dc2626; }
+
+        .counts {
+            display: none;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 8px;
+            margin-top: 12px;
+        }
+
+        .counts.show { display: grid; }
+
+        .count-item {
+            padding: 9px;
+            border: 1px solid #e5e9f0;
+            border-radius: 8px;
+            background: #fff;
+            text-align: center;
+        }
+
+        .count-item strong {
+            display: block;
+            font-size: 14px;
+            color: #111827;
+        }
+
+        .count-item span {
+            font-size: 10px;
+            color: #7b8494;
+        }
+
+        .process-btn {
+            width: 100%;
+            height: 46px;
+            margin-top: 22px;
+            border: 0;
+            border-radius: 9px;
+            background: #316cf4;
+            color: #fff;
+            font-size: 14px;
+            font-weight: 700;
+            cursor: pointer;
+            box-shadow: 0 5px 13px rgba(49,108,244,.24);
+        }
+
+        .process-btn:disabled {
+            background: #abc0f6;
+            box-shadow: none;
+            cursor: not-allowed;
+        }
+
+        .processing-spinner {
+            display: inline-block;
+            width: 14px;
+            height: 14px;
+            border: 2px solid rgba(255,255,255,.4);
+            border-top-color: #fff;
+            border-radius: 50%;
+            vertical-align: -2px;
+            margin-right: 7px;
+            animation: spin .7s linear infinite;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        .steps {
+            width: 720px;
+            max-width: 100%;
+            margin: 18px auto 0;
+            display: grid;
+            grid-template-columns: repeat(3,1fr);
+            gap: 12px;
+        }
+
+        .step {
+            min-height: 63px;
+            background: #fff;
+            border: 1px solid #e1e5eb;
+            border-radius: 11px;
+            padding: 12px;
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+        }
+
+        .step > span {
+            min-width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            background: #eff4ff;
+            color: #316cf4;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .step strong {
+            display: block;
+            font-size: 12px;
+            color: #344054;
+        }
+
+        .step small {
+            display: block;
+            margin-top: 3px;
+            color: #98a2b3;
+            font-size: 11px;
+        }
+
+        @media (max-width: 700px) {
+            .page-title { display: none; }
+            .tool-page { margin-top: 30px; }
+            .tool-heading h1 { font-size: 28px; }
+            .tool-card { padding: 16px; }
+            .steps { grid-template-columns: 1fr; }
+            .counts { grid-template-columns: repeat(2, 1fr); }
+        }
+    </style>
+</head>
+
+<body data-tool-slug="{{ slug }}">
+
+<header class="topbar">
+    <div class="topbar-inner">
+        <a href="/" class="brand">
+            <span class="brand-icon">Q</span>
+            <span>QuickConvert</span>
+        </a>
+
+        <div class="page-title">{{ name }}</div>
+
+        <a href="/" class="all-tools-link">All Tools</a>
+    </div>
+</header>
+
+<main class="tool-page">
+    <div class="tool-heading">
+        <div class="private-badge">Local & Private</div>
+        <h1>{{ name }}</h1>
+
+        {% if slug == 'url-images' %}
+        <p>
+            Upload a CSV or Excel file. Image URLs will be detected automatically
+            and downloaded as a ZIP.
+        </p>
+        {% else %}
+        <p>
+            Choose your file(s), process them and download the converted output.
+        </p>
+        {% endif %}
+    </div>
+
+    <div class="tool-card">
+        <form id="convertForm" method="POST" enctype="multipart/form-data">
+            <input
+                type="file"
+                id="fileInput"
+                name="files"
+                class="file-input"
+            >
+
+            <div id="dropZone" class="upload-box">
+                <div class="upload-icon">↑</div>
+                <h3 id="uploadTitle">Choose files</h3>
+                <p id="allowedText">Choose supported file</p>
+
+                <button type="button" id="selectButton" class="select-btn">
+                    Select from device
+                </button>
+            </div>
+
+            <div id="selectedFileBox" class="selected-file-list">
+                <div class="selected-file-header">
+                    <span>
+                        Selected file
+                        <span id="fileCount">(0)</span>
+                    </span>
+
+                    <button type="button" id="clearButton" class="clear-btn">
+                        Clear
+                    </button>
+                </div>
+
+                <div id="fileItems"></div>
+            </div>
+
+            {% if slug == 'rotate-pdf' %}
+            <div class="option-box">
+                <label>Rotation</label>
+                <select name="angle">
+                    <option value="90">90°</option>
+                    <option value="180">180°</option>
+                    <option value="270">270°</option>
+                </select>
+            </div>
+            {% endif %}
+
+            {% if slug == 'delete-pages' %}
+            <div class="option-box">
+                <label>Pages</label>
+                <input type="text" name="pages" placeholder="Example: 1,3,5-8">
+            </div>
+            {% endif %}
+
+            {% if slug == 'extract-pages' %}
+            <div class="option-box">
+                <label>Pages</label>
+                <input type="text" name="pages" placeholder="Example: 1,3,5-8">
+            </div>
+            {% endif %}
+
+            {% if slug == 'organize-pdf' %}
+            <div class="option-box">
+                <label>Pages order</label>
+                <input type="text" name="pages" placeholder="Example: 3,1,2,4">
+            </div>
+            {% endif %}
+
+            {% if slug == 'protect-pdf' %}
+            <div class="option-box">
+                <label>Password</label>
+                <input type="password" name="password" placeholder="Enter password">
+            </div>
+            {% endif %}
+
+            {% if slug == 'unlock-pdf' %}
+            <div class="option-box">
+                <label>Password</label>
+                <input type="password" name="password" placeholder="Enter password">
+            </div>
+            {% endif %}
+
+            {% if slug == 'watermark-pdf' %}
+            <div class="option-box">
+                <label>Watermark text</label>
+                <input type="text" name="watermark" placeholder="WATERMARK">
+            </div>
+            {% endif %}
+
+            {% if slug == 'crop-pdf' %}
+            <div class="option-box">
+                <label>Margin</label>
+                <input type="number" name="margin" value="20" min="0">
+            </div>
+            {% endif %}
+
+            <div id="progressSection" class="progress-section">
+                <div class="progress-info">
+                    <span id="progressText">Uploading...</span>
+                    <span id="progressPercent">0%</span>
+                </div>
+
+                <div class="progress-track">
+                    <div id="progressBar" class="progress-bar"></div>
+                </div>
+
+                <div id="statusMessage" class="status-message"></div>
+
+                <div id="counts" class="counts">
+                    <div class="count-item">
+                        <strong id="processedCount">0</strong>
+                        <span>Processed</span>
+                    </div>
+
+                    <div class="count-item">
+                        <strong id="downloadedCount">0</strong>
+                        <span>Downloaded</span>
+                    </div>
+
+                    <div class="count-item">
+                        <strong id="missingCount">0</strong>
+                        <span>Missing</span>
+                    </div>
+
+                    <div class="count-item">
+                        <strong id="failedCount">0</strong>
+                        <span>Failed</span>
+                    </div>
+                </div>
+            </div>
+
+            <button type="submit" id="processButton" class="process-btn" disabled>
+                Process & Download →
+            </button>
+        </form>
+    </div>
+
+    {% if slug == 'url-images' %}
+    <div class="steps">
+        <div class="step">
+            <span>1</span>
+            <div>
+                <strong>Upload sheet</strong>
+                <small>CSV or Excel is supported.</small>
+            </div>
+        </div>
+
+        <div class="step">
+            <span>2</span>
+            <div>
+                <strong>URLs detected automatically</strong>
+                <small>SRN/username can become image name.</small>
+            </div>
+        </div>
+
+        <div class="step">
+            <span>3</span>
+            <div>
+                <strong>Download ZIP</strong>
+                <small>Images are returned in one folder.</small>
+            </div>
+        </div>
+    </div>
+    {% endif %}
+</main>
+
+<script>
+const toolSlug = document.body.dataset.toolSlug;
+
+const form = document.getElementById("convertForm");
+const fileInput = document.getElementById("fileInput");
+const selectButton = document.getElementById("selectButton");
+const clearButton = document.getElementById("clearButton");
+const processButton = document.getElementById("processButton");
+const dropZone = document.getElementById("dropZone");
+const selectedFileBox = document.getElementById("selectedFileBox");
+const fileItems = document.getElementById("fileItems");
+const fileCount = document.getElementById("fileCount");
+const uploadTitle = document.getElementById("uploadTitle");
+const allowedText = document.getElementById("allowedText");
+const progressSection = document.getElementById("progressSection");
+const progressBar = document.getElementById("progressBar");
+const progressPercent = document.getElementById("progressPercent");
+const progressText = document.getElementById("progressText");
+const statusMessage = document.getElementById("statusMessage");
+const counts = document.getElementById("counts");
+const processedCount = document.getElementById("processedCount");
+const downloadedCount = document.getElementById("downloadedCount");
+const missingCount = document.getElementById("missingCount");
+const failedCount = document.getElementById("failedCount");
+
+let selectedFiles = [];
+let isProcessing = false;
+let progressTimer = null;
+
+const toolConfig = {
+    "url-images": {
+        accept: ".csv,.xlsx,.xls,.xlsm",
+        text: "CSV, XLSX, XLS or XLSM",
+        multiple: false
+    },
+    "merge-pdf": {
+        accept: ".pdf",
+        text: "PDF",
+        multiple: true
+    },
+    "jpg-to-pdf": {
+        accept: ".jpg,.jpeg,.png,.webp",
+        text: "JPG, JPEG, PNG or WEBP",
+        multiple: true
+    },
+    "images-to-docx": {
+        accept: ".jpg,.jpeg,.png,.webp",
+        text: "JPG, JPEG, PNG or WEBP",
+        multiple: true
+    },
+    "word-to-pdf": {
+        accept: ".doc,.docx",
+        text: "DOC or DOCX",
+        multiple: false
+    },
+    "ppt-to-pdf": {
+        accept: ".ppt,.pptx",
+        text: "PPT or PPTX",
+        multiple: false
+    },
+    "excel-to-pdf": {
+        accept: ".xls,.xlsx,.xlsm",
+        text: "XLS, XLSX or XLSM",
+        multiple: false
+    },
+    "excel-to-csv": {
+        accept: ".xls,.xlsx,.xlsm",
+        text: "XLS, XLSX or XLSM",
+        multiple: false
+    },
+    "csv-to-pdf": {
+        accept: ".csv",
+        text: "CSV",
+        multiple: false
+    },
+    "csv-to-excel": {
+        accept: ".csv",
+        text: "CSV",
+        multiple: false
+    },
+    "txt-to-pdf": {
+        accept: ".txt",
+        text: "TXT",
+        multiple: false
+    },
+    "html-to-pdf": {
+        accept: ".html,.htm",
+        text: "HTML or HTM",
+        multiple: false
+    }
+};
+
+const pdfTools = [
+    "compress-pdf",
+    "split-pdf",
+    "rotate-pdf",
+    "delete-pages",
+    "extract-pages",
+    "organize-pdf",
+    "number-pages",
+    "watermark-pdf",
+    "crop-pdf",
+    "flatten-pdf",
+    "protect-pdf",
+    "unlock-pdf",
+    "pdf-to-jpg",
+    "pdf-to-word",
+    "pdf-to-excel",
+    "pdf-to-ppt"
+];
+
+if (pdfTools.includes(toolSlug)) {
+    toolConfig[toolSlug] = {
+        accept: ".pdf",
+        text: "PDF",
+        multiple: false
+    };
+}
+
+const currentConfig = toolConfig[toolSlug] || {
+    accept: "",
+    text: "Choose supported file",
+    multiple: false
+};
+
+fileInput.accept = currentConfig.accept;
+fileInput.multiple = currentConfig.multiple;
+allowedText.textContent = currentConfig.text;
+
+selectButton.addEventListener("click", function () {
+    if (selectedFiles.length > 0 || isProcessing) return;
+    fileInput.click();
+});
+
+fileInput.addEventListener("change", function () {
+    if (!fileInput.files.length) return;
+
+    selectedFiles = Array.from(fileInput.files);
+
+    if (!currentConfig.multiple && selectedFiles.length > 1) {
+        selectedFiles = [selectedFiles[0]];
+
+        const dt = new DataTransfer();
+        dt.items.add(selectedFiles[0]);
+        fileInput.files = dt.files;
+    }
+
+    showSelectedFiles();
+});
+
+dropZone.addEventListener("dragover", function (event) {
+    event.preventDefault();
+
+    if (selectedFiles.length > 0 || isProcessing) return;
+
+    dropZone.classList.add("drag-over");
+});
+
+dropZone.addEventListener("dragleave", function () {
+    dropZone.classList.remove("drag-over");
+});
+
+dropZone.addEventListener("drop", function (event) {
+    event.preventDefault();
+    dropZone.classList.remove("drag-over");
+
+    if (selectedFiles.length > 0 || isProcessing) return;
+    if (!event.dataTransfer.files.length) return;
+
+    let dropped = Array.from(event.dataTransfer.files);
+
+    if (!currentConfig.multiple) {
+        dropped = [dropped[0]];
+    }
+
+    const dt = new DataTransfer();
+
+    dropped.forEach(function (file) {
+        dt.items.add(file);
+    });
+
+    fileInput.files = dt.files;
+    selectedFiles = Array.from(dt.files);
+
+    showSelectedFiles();
+});
+
+function showSelectedFiles() {
+    fileItems.innerHTML = "";
+
+    selectedFiles.forEach(function (file) {
+        const item = document.createElement("div");
+        item.className = "selected-file-item";
+
+        item.innerHTML = `
+            <div class="file-type">${getExtension(file.name)}</div>
+            <div class="file-detail">
+                <strong title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</strong>
+                <small>${formatFileSize(file.size)}</small>
+            </div>
+        `;
+
+        fileItems.appendChild(item);
+    });
+
+    fileCount.textContent = "(" + selectedFiles.length + ")";
+    selectedFileBox.classList.add("show");
+
+    uploadTitle.textContent =
+        selectedFiles.length > 1 ? "Files selected" : "File selected";
+
+    processButton.disabled = false;
+    selectButton.disabled = true;
+}
+
+clearButton.addEventListener("click", function () {
+    if (isProcessing) return;
+    resetSelection();
+});
+
+function resetSelection() {
+    if (progressTimer) {
+        clearInterval(progressTimer);
+        progressTimer = null;
+    }
+
+    selectedFiles = [];
+    fileInput.value = "";
+    fileItems.innerHTML = "";
+    fileCount.textContent = "(0)";
+    selectedFileBox.classList.remove("show");
+    uploadTitle.textContent = "Choose files";
+    processButton.disabled = true;
+    processButton.innerHTML = "Process & Download →";
+    selectButton.disabled = false;
+    clearButton.disabled = false;
+    progressSection.classList.remove("show");
+    counts.classList.remove("show");
+    progressBar.style.width = "0%";
+    progressPercent.textContent = "0%";
+    progressText.textContent = "Uploading...";
+    statusMessage.textContent = "";
+    statusMessage.className = "status-message";
+    processedCount.textContent = "0";
+    downloadedCount.textContent = "0";
+    missingCount.textContent = "0";
+    failedCount.textContent = "0";
+}
+
+form.addEventListener("submit", function (event) {
+    event.preventDefault();
+
+    if (isProcessing || !selectedFiles.length) return;
+
+    if (toolSlug === "url-images") {
+        startUrlImageProcess();
+    } else {
+        startNormalProcess();
+    }
+});
+
+function startUrlImageProcess() {
+    isProcessing = true;
+
+    progressSection.classList.add("show");
+    counts.classList.remove("show");
+
+    setProgress(0, "Uploading...");
+
+    statusMessage.textContent = "";
+    statusMessage.className = "status-message";
+
+    processButton.disabled = true;
+    clearButton.disabled = true;
+    selectButton.disabled = true;
+
+    processButton.innerHTML =
+        '<span class="processing-spinner"></span>Uploading...';
+
+    const formData = new FormData(form);
+    const xhr = new XMLHttpRequest();
+
+    xhr.open("POST", "/tool/url-images/start", true);
+    xhr.responseType = "json";
+
+    xhr.upload.onprogress = function (event) {
+        if (!event.lengthComputable) return;
+
+        const percent = Math.round(
+            (event.loaded / event.total) * 100
+        );
+
+        setProgress(percent, "Uploading...");
+    };
+
+    xhr.onload = function () {
+        if (xhr.status < 200 || xhr.status >= 300) {
+            const response = xhr.response || {};
+            processFailed(response.error || "Upload failed.");
+            return;
+        }
+
+        const result = xhr.response;
+
+        if (!result || !result.jobId) {
+            processFailed("Job id not received.");
+            return;
+        }
+
+        setProgress(0, "Processing images...");
+        statusMessage.textContent = "Upload completed";
+        counts.classList.add("show");
+
+        processButton.innerHTML =
+            '<span class="processing-spinner"></span>Processing images...';
+
+        pollJobProgress(result.jobId);
+    };
+
+    xhr.onerror = function () {
+        processFailed("Upload failed.");
+    };
+
+    xhr.send(formData);
+}
+
+function pollJobProgress(jobId) {
+    if (progressTimer) {
+        clearInterval(progressTimer);
+    }
+
+    progressTimer = setInterval(async function () {
+        try {
+            const response = await fetch(
+                "/tool/progress/" + encodeURIComponent(jobId),
+                { cache: "no-store" }
+            );
+
+            const data = await response.json();
+
+            if (!response.ok) {
+                clearInterval(progressTimer);
+                progressTimer = null;
+                processFailed(data.message || "Progress error.");
+                return;
+            }
+
+            if (data.status === "failed") {
+                clearInterval(progressTimer);
+                progressTimer = null;
+                processFailed(data.message || "Processing failed.");
+                return;
+            }
+
+            const total = Number(data.total || 0);
+            const processed = Number(data.processed || 0);
+            const percent = Number(data.percent || 0);
+            const downloaded = Number(data.downloaded || 0);
+            const missing = Number(data.missing || 0);
+            const failed = Number(data.failed || 0);
+
+            processedCount.textContent = processed;
+            downloadedCount.textContent = downloaded;
+            missingCount.textContent = missing;
+            failedCount.textContent = failed;
+
+            if (data.phase === "reading" || data.phase === "queued") {
+                setProgress(0, "Preparing...");
+                statusMessage.textContent = data.message || "Reading file...";
+                return;
+            }
+
+            if (data.phase === "zip") {
+                setProgress(100, "Creating ZIP...");
+                statusMessage.textContent =
+                    downloaded + " images downloaded. Creating ZIP...";
+                return;
+            }
+
+            if (data.status === "completed") {
+                clearInterval(progressTimer);
+                progressTimer = null;
+
+                setProgress(100, "Completed");
+                statusMessage.textContent =
+                    downloaded + " images downloaded. Starting ZIP download...";
+
+                await downloadJob(jobId);
+                return;
+            }
+
+            setProgress(percent, "Processing images...");
+
+            statusMessage.textContent =
+                processed + " / " + total + " images";
+        } catch (error) {
+            clearInterval(progressTimer);
+            progressTimer = null;
+            processFailed("Progress check failed.");
+        }
+    }, 500);
+}
+
+async function downloadJob(jobId) {
+    try {
+        const response = await fetch(
+            "/tool/download/" + encodeURIComponent(jobId),
+            { cache: "no-store" }
+        );
+
+        if (!response.ok) {
+            let message = "Download failed.";
+
+            try {
+                const data = await response.json();
+                message = data.error || message;
+            } catch (e) {}
+
+            throw new Error(message);
+        }
+
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "images.zip";
+
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+
+        setTimeout(function () {
+            URL.revokeObjectURL(url);
+        }, 1000);
+
+        processButton.innerHTML = "Downloaded ✓";
+        processButton.disabled = true;
+        clearButton.disabled = false;
+        isProcessing = false;
+
+        statusMessage.textContent =
+            "Download completed. Clear to select another file.";
+        statusMessage.className =
+            "status-message status-success";
+    } catch (error) {
+        processFailed(error.message);
+    }
+}
+
+function startNormalProcess() {
+    isProcessing = true;
+
+    progressSection.classList.add("show");
+    counts.classList.remove("show");
+
+    setProgress(0, "Uploading...");
+
+    statusMessage.textContent = "";
+    statusMessage.className = "status-message";
+
+    processButton.disabled = true;
+    clearButton.disabled = true;
+    selectButton.disabled = true;
+
+    processButton.innerHTML =
+        '<span class="processing-spinner"></span>Uploading...';
+
+    const formData = new FormData(form);
+    const xhr = new XMLHttpRequest();
+
+    xhr.open("POST", window.location.href, true);
+    xhr.responseType = "blob";
+
+    xhr.upload.onprogress = function (event) {
+        if (!event.lengthComputable) return;
+
+        const percent = Math.round(
+            (event.loaded / event.total) * 100
+        );
+
+        setProgress(percent, "Uploading...");
+
+        if (percent >= 100) {
+            progressText.textContent = "Processing...";
+            statusMessage.textContent =
+                "Upload complete. Processing your file...";
+
+            processButton.innerHTML =
+                '<span class="processing-spinner"></span>Processing...';
+        }
+    };
+
+    xhr.onload = function () {
+        if (xhr.status >= 200 && xhr.status < 300) {
+            const contentType =
+                xhr.getResponseHeader("Content-Type") || "";
+
+            if (contentType.includes("text/html")) {
+                window.location.reload();
+                return;
+            }
+
+            setProgress(100, "Completed");
+
+            const blob = xhr.response;
+            const fileName = getDownloadFileName(xhr);
+            const blobUrl = URL.createObjectURL(blob);
+
+            const a = document.createElement("a");
+            a.href = blobUrl;
+            a.download = fileName;
+
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+
+            setTimeout(function () {
+                URL.revokeObjectURL(blobUrl);
+            }, 1000);
+
+            statusMessage.textContent =
+                "Download completed. Clear to select another file.";
+            statusMessage.className =
+                "status-message status-success";
+
+            processButton.innerHTML = "Downloaded ✓";
+            processButton.disabled = true;
+            clearButton.disabled = false;
+            isProcessing = false;
+        } else {
+            processFailed("Processing failed.");
+        }
+    };
+
+    xhr.onerror = function () {
+        processFailed("Network error.");
+    };
+
+    xhr.send(formData);
+}
+
+function processFailed(message) {
+    isProcessing = false;
+
+    if (progressTimer) {
+        clearInterval(progressTimer);
+        progressTimer = null;
+    }
+
+    progressText.textContent = "Failed";
+    statusMessage.textContent = message;
+    statusMessage.className = "status-message status-error";
+
+    processButton.innerHTML = "Try Again";
+    processButton.disabled = false;
+    clearButton.disabled = false;
+}
+
+function setProgress(percent, text) {
+    const safePercent = Math.max(0, Math.min(100, Number(percent) || 0));
+
+    progressBar.style.width = safePercent + "%";
+    progressPercent.textContent = safePercent + "%";
+    progressText.textContent = text;
+}
+
+function getDownloadFileName(xhr) {
+    const disposition =
+        xhr.getResponseHeader("Content-Disposition");
+
+    if (disposition) {
+        const utfMatch =
+            disposition.match(/filename\*=UTF-8''([^;]+)/);
+
+        if (utfMatch && utfMatch[1]) {
+            return decodeURIComponent(utfMatch[1]);
+        }
+
+        const normalMatch =
+            disposition.match(/filename="?([^";]+)"?/);
+
+        if (normalMatch && normalMatch[1]) {
+            return normalMatch[1];
+        }
+    }
+
+    const defaultNames = {
+        "url-images": "images.zip",
+        "split-pdf": "split_pages.zip",
+        "pdf-to-jpg": "pdf_images.zip",
+        "merge-pdf": "merged.pdf",
+        "compress-pdf": "compressed.pdf",
+        "rotate-pdf": "rotated.pdf",
+        "delete-pages": "pages_deleted.pdf",
+        "extract-pages": "pages_extracted.pdf",
+        "organize-pdf": "organized.pdf",
+        "number-pages": "numbered.pdf",
+        "watermark-pdf": "watermarked.pdf",
+        "crop-pdf": "cropped.pdf",
+        "flatten-pdf": "flattened.pdf",
+        "protect-pdf": "protected.pdf",
+        "unlock-pdf": "unlocked.pdf",
+        "jpg-to-pdf": "images.pdf",
+        "images-to-docx": "images.docx",
+        "pdf-to-word": "converted.docx",
+        "word-to-pdf": "converted.pdf",
+        "ppt-to-pdf": "converted.pdf",
+        "excel-to-pdf": "converted.pdf",
+        "pdf-to-ppt": "converted.pptx",
+        "pdf-to-excel": "converted.xlsx",
+        "txt-to-pdf": "converted.pdf",
+        "html-to-pdf": "converted.pdf",
+        "csv-to-pdf": "converted.pdf",
+        "csv-to-excel": "converted.xlsx",
+        "excel-to-csv": "converted.csv"
+    };
+
+    return defaultNames[toolSlug] || "converted_file";
+}
+
+function getExtension(fileName) {
+    const parts = fileName.split(".");
+    if (parts.length < 2) return "FILE";
+    return parts.pop().toUpperCase();
+}
+
+function formatFileSize(bytes) {
+    if (!bytes) return "0 B";
+
+    const units = ["B", "KB", "MB", "GB"];
+    const index = Math.floor(
+        Math.log(bytes) / Math.log(1024)
+    );
+
+    return (
+        (bytes / Math.pow(1024, index)).toFixed(index === 0 ? 0 : 1)
+        + " "
+        + units[index]
+    );
+}
+
+function escapeHtml(value) {
+    const div = document.createElement("div");
+    div.textContent = value;
+    return div.innerHTML;
+}
+</script>
+
+</body>
+</html>

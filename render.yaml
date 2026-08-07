@@ -1,0 +1,10 @@
+services:
+  - type: web
+    name: quickconvert-tools
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: SECRET_KEY
+        generateValue: true
