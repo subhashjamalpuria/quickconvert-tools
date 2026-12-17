@@ -471,6 +471,84 @@
         .counts {
           grid-template-columns: repeat(2, 1fr);
         }
+        .option-grid {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      .btn-row {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        justify-content: center;
+      }
+
+      .option-grid {
+        display: grid;
+        grid-template-columns: repeat(2, 1fr);
+        gap: 12px;
+      }
+
+      .hint-text {
+        margin: 6px 0 0;
+        font-size: 12px;
+        color: #64748b;
+      }
+
+      .manual-crop-wrap {
+        display: none;
+        margin-top: 16px;
+        padding: 14px;
+        border: 1px solid #d6dce6;
+        border-radius: 12px;
+        background: #f8fafc;
+        text-align: center;
+      }
+
+      .manual-crop-wrap.show {
+        display: block;
+      }
+
+      .crop-stage {
+        width: 280px;
+        height: 280px;
+        max-width: 100%;
+        margin: 10px auto;
+        border: 2px solid #316cf4;
+        border-radius: 10px;
+        overflow: hidden;
+        background: #e5e7eb;
+        cursor: grab;
+        touch-action: none;
+        position: relative;
+      }
+
+      .crop-stage:active {
+        cursor: grabbing;
+      }
+
+      .crop-stage canvas {
+        width: 100%;
+        height: 100%;
+        display: block;
+      }
+
+      .zoom-row {
+        width: 280px;
+        max-width: 100%;
+        margin: 8px auto 0;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-size: 12px;
+        color: #475569;
+      }
+
+      .zoom-row input[type="range"] {
+        flex: 1;
+        height: auto;
+        padding: 0;
+        border: 0;
       }
     </style>
   </head>
@@ -499,6 +577,32 @@
           Upload a CSV or Excel file. Image URLs will be detected automatically
           and downloaded as a ZIP.
         </p>
+        {% elif slug == 'face' %}
+        <p>
+          Upload a single image, multiple images, a folder, or a ZIP. Only the
+          face is cropped &amp; resized to 400×400 (with optional manual cutting
+          and KB limit).
+        </p>
+        {% elif slug == 'compress-image' %}
+        <p>
+          Upload a single image, multiple images, a folder, or a ZIP. The full
+          image is compressed strictly below your target KB limit.
+        </p>
+        {% elif slug == 'remove-watermark-image' %}
+        <p>
+          Upload image(s), a folder, or a ZIP. Drag a box over the watermark or
+          pick a corner preset to remove it cleanly.
+        </p>
+        {% elif slug == 'remove-watermark-video' %}
+        <p>
+          Upload a video (MP4, MOV, AVI, MKV, WEBM). Mark the watermark region
+          on the frame preview to remove it with FFmpeg.
+        </p>
+        {% elif slug == 'resize-image' %}
+        <p>
+          Upload image(s), a folder, or a ZIP to bulk resize and convert between
+          JPG, PNG, and WEBP.
+        </p>
         {% else %}
         <p>
           Choose your file(s), process them and download the converted output.
@@ -509,15 +613,32 @@
       <div class="tool-card">
         <form id="convertForm" method="POST" enctype="multipart/form-data">
           <input type="file" id="fileInput" name="files" class="file-input" />
+          {% if slug in ('face', 'compress-image', 'remove-watermark-image', 'resize-image') %}
+          <input
+            type="file"
+            id="folderInput"
+            class="file-input"
+            webkitdirectory
+            directory
+            multiple
+          />
+          {% endif %}
 
           <div id="dropZone" class="upload-box">
             <div class="upload-icon">↑</div>
             <h3 id="uploadTitle">Choose files</h3>
             <p id="allowedText">Choose supported file</p>
 
-            <button type="button" id="selectButton" class="select-btn">
-              Select from device
-            </button>
+            <div class="btn-row">
+              <button type="button" id="selectButton" class="select-btn">
+                Select from device
+              </button>
+              {% if slug in ('face', 'compress-image', 'remove-watermark-image', 'resize-image') %}
+              <button type="button" id="folderButton" class="select-btn">
+                Select folder
+              </button>
+              {% endif %}
+            </div>
           </div>
 
           <div id="selectedFileBox" class="selected-file-list">
@@ -587,6 +708,213 @@
             <label>Margin</label>
             <input type="number" name="margin" value="20" min="0" />
           </div>
+          {% endif %} {% if slug == 'face' %}
+          <div class="option-box option-grid">
+            <div>
+              <label>Width (px)</label>
+              <input
+                type="number"
+                name="width"
+                id="faceWidth"
+                value="400"
+                min="50"
+                max="2000"
+                required
+              />
+            </div>
+            <div>
+              <label>Height (px)</label>
+              <input
+                type="number"
+                name="height"
+                id="faceHeight"
+                value="400"
+                min="50"
+                max="2000"
+                required
+              />
+            </div>
+          </div>
+          <div class="option-box option-grid">
+            <div>
+              <label>Face padding (auto crop)</label>
+              <select name="padding">
+                <option value="20">Tight (20%)</option>
+                <option value="35" selected>Normal (35%)</option>
+                <option value="55">Loose (55%)</option>
+              </select>
+            </div>
+            <div>
+              <label>Max KB (optional)</label>
+              <input
+                type="number"
+                name="max_kb"
+                min="5"
+                placeholder="Optional, e.g. 50"
+              />
+            </div>
+          </div>
+          <div class="option-box">
+            <label>Crop mode</label>
+            <select name="crop_mode" id="cropModeSelect">
+              <option value="auto" selected>
+                Auto Face Detect (folder / batch)
+              </option>
+              <option value="manual">
+                Manual Face Cut (single image only)
+              </option>
+            </select>
+            <p class="hint-text">
+              For multiple images, folders, or ZIPs, auto face detect runs on
+              every image. For a single image, switch to Manual Face Cut to drag
+              &amp; zoom.
+            </p>
+          </div>
+          <div id="manualCropWrap" class="manual-crop-wrap">
+            <strong style="font-size: 13px; color: #1e293b"
+              >Drag image to position face</strong
+            >
+            <div class="crop-stage" id="cropStage">
+              <canvas id="cropCanvas" width="400" height="400"></canvas>
+            </div>
+            <div class="zoom-row">
+              <span>Zoom</span>
+              <input
+                type="range"
+                id="cropZoom"
+                min="1"
+                max="3.5"
+                step="0.02"
+                value="1.2"
+              />
+              <span id="cropZoomVal">1.2x</span>
+            </div>
+            <input type="hidden" name="crop_x" id="cropX" value="0" />
+            <input type="hidden" name="crop_y" id="cropY" value="0" />
+            <input type="hidden" name="crop_w" id="cropW" value="1" />
+            <input type="hidden" name="crop_h" id="cropH" value="1" />
+          </div>
+          {% endif %} {% if slug == 'compress-image' %}
+          <div class="option-box">
+            <label>Target Max Size (KB)</label>
+            <input
+              type="number"
+              name="max_kb"
+              value="50"
+              min="5"
+              required
+            />
+            <p class="hint-text">
+              Full image will be compressed to stay strictly at or below this KB
+              limit (output format: JPG).
+            </p>
+          </div>
+          {% endif %} {% if slug in ('remove-watermark-image', 'remove-watermark-video') %}
+          <div class="option-box option-grid">
+            <div>
+              <label>Watermark position</label>
+              <select name="wm_preset" id="wmPresetSelect">
+                <option value="custom" selected>
+                  Custom (Drag box on preview)
+                </option>
+                <option value="bottom-right">Bottom Right</option>
+                <option value="bottom-left">Bottom Left</option>
+                <option value="top-right">Top Right</option>
+                <option value="top-left">Top Left</option>
+              </select>
+            </div>
+            {% if slug == 'remove-watermark-image' %}
+            <div>
+              <label>Blend radius</label>
+              <input
+                type="number"
+                name="radius"
+                value="5"
+                min="1"
+                max="15"
+                required
+              />
+            </div>
+            {% else %}
+            <div>
+              <label>Output format</label>
+              <input type="text" value="MP4 (audio copied)" disabled />
+            </div>
+            {% endif %}
+          </div>
+          <div id="wmPreviewWrap" style="display: none; margin-top: 14px; text-align: center">
+            <strong style="font-size: 13px; color: #1e293b"
+              >Drag a red box over the watermark</strong
+            >
+            <div style="margin-top: 8px; overflow: auto">
+              <canvas
+                id="wmCanvas"
+                style="max-width: 100%; border: 2px solid #dc2626; border-radius: 10px; cursor: crosshair; touch-action: none"
+              ></canvas>
+            </div>
+            <p class="hint-text">
+              Batch/folder images use the exact same box ratio or selected
+              corner preset.
+            </p>
+          </div>
+          <input type="hidden" name="wm_x" id="wmX" value="0.72" />
+          <input type="hidden" name="wm_y" id="wmY" value="0.84" />
+          <input type="hidden" name="wm_w" id="wmW" value="0.25" />
+          <input type="hidden" name="wm_h" id="wmH" value="0.13" />
+          {% endif %} {% if slug == 'resize-image' %}
+          <div class="option-box option-grid">
+            <div>
+              <label>Width (px, optional)</label>
+              <input
+                type="number"
+                name="width"
+                min="16"
+                max="8000"
+                placeholder="e.g. 1200"
+              />
+            </div>
+            <div>
+              <label>Height (px, optional)</label>
+              <input
+                type="number"
+                name="height"
+                min="16"
+                max="8000"
+                placeholder="e.g. 1200"
+              />
+            </div>
+          </div>
+          <div class="option-box option-grid">
+            <div>
+              <label>Output format</label>
+              <select name="format">
+                <option value="JPEG" selected>JPG</option>
+                <option value="PNG">PNG</option>
+                <option value="WEBP">WEBP</option>
+              </select>
+            </div>
+            <div>
+              <label>Max KB (JPG only, optional)</label>
+              <input
+                type="number"
+                name="max_kb"
+                min="5"
+                placeholder="Optional, e.g. 100"
+              />
+            </div>
+          </div>
+          <div class="option-box">
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer">
+              <input
+                type="checkbox"
+                name="keep_aspect"
+                value="1"
+                checked
+                style="width: auto; height: auto"
+              />
+              <span>Keep original aspect ratio</span>
+            </label>
+          </div>
           {% endif %}
 
           <div id="progressSection" class="progress-section">
@@ -604,22 +932,22 @@
             <div id="counts" class="counts">
               <div class="count-item">
                 <strong id="processedCount">0</strong>
-                <span>Processed</span>
+                <span id="processedLabel">Processed</span>
               </div>
 
               <div class="count-item">
                 <strong id="downloadedCount">0</strong>
-                <span>Downloaded</span>
+                <span id="downloadedLabel">Downloaded</span>
               </div>
 
               <div class="count-item">
                 <strong id="missingCount">0</strong>
-                <span>Missing</span>
+                <span id="missingLabel">Missing</span>
               </div>
 
               <div class="count-item">
                 <strong id="failedCount">0</strong>
-                <span>Failed</span>
+                <span id="failedLabel">Failed</span>
               </div>
             </div>
           </div>
@@ -656,6 +984,136 @@
           </div>
         </div>
       </div>
+      {% elif slug == 'face' %}
+      <div class="steps">
+        <div class="step">
+          <span>1</span>
+          <div>
+            <strong>Upload folder / ZIP</strong>
+            <small>Same image folder or single image.</small>
+          </div>
+        </div>
+
+        <div class="step">
+          <span>2</span>
+          <div>
+            <strong>Face cut to 400×400</strong>
+            <small>Auto detect or manual drag & zoom.</small>
+          </div>
+        </div>
+
+        <div class="step">
+          <span>3</span>
+          <div>
+            <strong>Download output</strong>
+            <small>ZIP with summary (or single JPG).</small>
+          </div>
+        </div>
+      </div>
+      {% elif slug == 'compress-image' %}
+      <div class="steps">
+        <div class="step">
+          <span>1</span>
+          <div>
+            <strong>Upload folder / ZIP</strong>
+            <small>Single image, folder, or ZIP file.</small>
+          </div>
+        </div>
+
+        <div class="step">
+          <span>2</span>
+          <div>
+            <strong>Set max KB limit</strong>
+            <small>Full image stays under your target KB.</small>
+          </div>
+        </div>
+
+        <div class="step">
+          <span>3</span>
+          <div>
+            <strong>Download output</strong>
+            <small>ZIP with size summary (or single JPG).</small>
+          </div>
+        </div>
+      </div>
+      {% elif slug == 'remove-watermark-image' %}
+      <div class="steps">
+        <div class="step">
+          <span>1</span>
+          <div>
+            <strong>Upload image / folder</strong>
+            <small>Single image, folder, or ZIP.</small>
+          </div>
+        </div>
+
+        <div class="step">
+          <span>2</span>
+          <div>
+            <strong>Mark watermark box</strong>
+            <small>Drag on preview or pick a corner.</small>
+          </div>
+        </div>
+
+        <div class="step">
+          <span>3</span>
+          <div>
+            <strong>Download clean image</strong>
+            <small>OpenCV inpainting removes the mark.</small>
+          </div>
+        </div>
+      </div>
+      {% elif slug == 'remove-watermark-video' %}
+      <div class="steps">
+        <div class="step">
+          <span>1</span>
+          <div>
+            <strong>Upload video</strong>
+            <small>MP4, MOV, AVI, MKV or WEBM.</small>
+          </div>
+        </div>
+
+        <div class="step">
+          <span>2</span>
+          <div>
+            <strong>Mark watermark box</strong>
+            <small>Drag box on the video frame preview.</small>
+          </div>
+        </div>
+
+        <div class="step">
+          <span>3</span>
+          <div>
+            <strong>Download clean MP4</strong>
+            <small>Audio is copied losslessly via FFmpeg.</small>
+          </div>
+        </div>
+      </div>
+      {% elif slug == 'resize-image' %}
+      <div class="steps">
+        <div class="step">
+          <span>1</span>
+          <div>
+            <strong>Upload folder / ZIP</strong>
+            <small>Single image, folder, or ZIP file.</small>
+          </div>
+        </div>
+
+        <div class="step">
+          <span>2</span>
+          <div>
+            <strong>Pick size &amp; format</strong>
+            <small>JPG, PNG or WEBP with optional KB cap.</small>
+          </div>
+        </div>
+
+        <div class="step">
+          <span>3</span>
+          <div>
+            <strong>Download output</strong>
+            <small>ZIP with summary (or single file).</small>
+          </div>
+        </div>
+      </div>
       {% endif %}
     </main>
 
@@ -664,7 +1122,9 @@
 
       const form = document.getElementById("convertForm");
       const fileInput = document.getElementById("fileInput");
+      const folderInput = document.getElementById("folderInput");
       const selectButton = document.getElementById("selectButton");
+      const folderButton = document.getElementById("folderButton");
       const clearButton = document.getElementById("clearButton");
       const processButton = document.getElementById("processButton");
       const dropZone = document.getElementById("dropZone");
@@ -683,15 +1143,72 @@
       const downloadedCount = document.getElementById("downloadedCount");
       const missingCount = document.getElementById("missingCount");
       const failedCount = document.getElementById("failedCount");
+      const downloadedLabel = document.getElementById("downloadedLabel");
+      const missingLabel = document.getElementById("missingLabel");
+
+      const cropModeSelect = document.getElementById("cropModeSelect");
+      const manualCropWrap = document.getElementById("manualCropWrap");
+      const cropCanvas = document.getElementById("cropCanvas");
+      const cropZoom = document.getElementById("cropZoom");
+      const cropZoomVal = document.getElementById("cropZoomVal");
+      const cropXInput = document.getElementById("cropX");
+      const cropYInput = document.getElementById("cropY");
+      const cropWInput = document.getElementById("cropW");
+      const cropHInput = document.getElementById("cropH");
+      const faceWidthInput = document.getElementById("faceWidth");
+      const faceHeightInput = document.getElementById("faceHeight");
 
       let selectedFiles = [];
       let isProcessing = false;
       let progressTimer = null;
+      let activeDownloadName = "images.zip";
+
+      let cropImg = null;
+      let cropOffsetX = 0;
+      let cropOffsetY = 0;
+      let isDraggingCrop = false;
+      let dragStartX = 0;
+      let dragStartY = 0;
+      let dragOrigX = 0;
+      let dragOrigY = 0;
+
+      if (toolSlug === "face") {
+        if (downloadedLabel) downloadedLabel.textContent = "Face Found";
+        if (missingLabel) missingLabel.textContent = "Fallback";
+      } else if (toolSlug === "compress-image") {
+        if (downloadedLabel) downloadedLabel.textContent = "Compressed";
+        if (missingLabel) missingLabel.textContent = "Under KB";
+      }
 
       const toolConfig = {
         "url-images": {
           accept: ".csv,.xlsx,.xls,.xlsm",
           text: "CSV, XLSX, XLS or XLSM",
+          multiple: false,
+        },
+        face: {
+          accept: ".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.zip",
+          text: "Images, Folder, or ZIP (JPG, PNG, WEBP, BMP)",
+          multiple: true,
+        },
+        "compress-image": {
+          accept: ".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.zip",
+          text: "Images, Folder, or ZIP (JPG, PNG, WEBP, BMP)",
+          multiple: true,
+        },
+        "remove-watermark-image": {
+          accept: ".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.zip",
+          text: "Images, Folder, or ZIP (JPG, PNG, WEBP, BMP)",
+          multiple: true,
+        },
+        "resize-image": {
+          accept: ".jpg,.jpeg,.png,.webp,.bmp,.tif,.tiff,.zip",
+          text: "Images, Folder, or ZIP (JPG, PNG, WEBP, BMP)",
+          multiple: true,
+        },
+        "remove-watermark-video": {
+          accept: ".mp4,.mov,.avi,.mkv,.webm,.m4v",
+          text: "Video (MP4, MOV, AVI, MKV, WEBM)",
           multiple: false,
         },
         "merge-pdf": {
@@ -793,6 +1310,32 @@
         fileInput.click();
       });
 
+      if (folderButton && folderInput) {
+        folderButton.addEventListener("click", function () {
+          if (selectedFiles.length > 0 || isProcessing) return;
+          folderInput.click();
+        });
+
+        folderInput.addEventListener("change", function () {
+          if (!folderInput.files.length) return;
+          const imgRegex = /\.(jpe?g|png|webp|bmp|tiff?|zip)$/i;
+          const matched = Array.from(folderInput.files).filter(function (f) {
+            return imgRegex.test(f.name) && !f.name.startsWith("._");
+          });
+          if (!matched.length) {
+            processFailed("No supported image files found in selected folder.");
+            return;
+          }
+          const dt = new DataTransfer();
+          matched.forEach(function (f) {
+            dt.items.add(f);
+          });
+          fileInput.files = dt.files;
+          selectedFiles = matched;
+          showSelectedFiles();
+        });
+      }
+
       fileInput.addEventListener("change", function () {
         if (!fileInput.files.length) return;
 
@@ -849,7 +1392,8 @@
       function showSelectedFiles() {
         fileItems.innerHTML = "";
 
-        selectedFiles.forEach(function (file) {
+        const displayFiles = selectedFiles.slice(0, 30);
+        displayFiles.forEach(function (file) {
           const item = document.createElement("div");
           item.className = "selected-file-item";
 
@@ -864,6 +1408,13 @@
           fileItems.appendChild(item);
         });
 
+        if (selectedFiles.length > displayFiles.length) {
+          const extra = document.createElement("div");
+          extra.className = "selected-file-item";
+          extra.innerHTML = `<small style="color:#64748b;">+ ${selectedFiles.length - displayFiles.length} more files selected</small>`;
+          fileItems.appendChild(extra);
+        }
+
         fileCount.textContent = "(" + selectedFiles.length + ")";
         selectedFileBox.classList.add("show");
 
@@ -872,6 +1423,262 @@
 
         processButton.disabled = false;
         selectButton.disabled = true;
+        if (folderButton) folderButton.disabled = true;
+
+        updateManualCropVisibility();
+        updateWatermarkPreview();
+      }
+
+      const wmPresetSelect = document.getElementById("wmPresetSelect");
+      const wmPreviewWrap = document.getElementById("wmPreviewWrap");
+      const wmCanvas = document.getElementById("wmCanvas");
+      const wmXInput = document.getElementById("wmX");
+      const wmYInput = document.getElementById("wmY");
+      const wmWInput = document.getElementById("wmW");
+      const wmHInput = document.getElementById("wmH");
+      let wmMediaImg = null;
+      let wmBox = { x: 0.72, y: 0.84, w: 0.25, h: 0.13 };
+      let wmDragging = false;
+      let wmStart = { x: 0, y: 0 };
+
+      function applyWmPreset(preset) {
+        if (preset === "bottom-right") wmBox = { x: 0.72, y: 0.84, w: 0.26, h: 0.14 };
+        else if (preset === "bottom-left") wmBox = { x: 0.02, y: 0.84, w: 0.26, h: 0.14 };
+        else if (preset === "top-right") wmBox = { x: 0.72, y: 0.02, w: 0.26, h: 0.14 };
+        else if (preset === "top-left") wmBox = { x: 0.02, y: 0.02, w: 0.26, h: 0.14 };
+        syncWmInputs();
+        drawWmCanvas();
+      }
+
+      function syncWmInputs() {
+        if (wmXInput) wmXInput.value = wmBox.x.toFixed(4);
+        if (wmYInput) wmYInput.value = wmBox.y.toFixed(4);
+        if (wmWInput) wmWInput.value = wmBox.w.toFixed(4);
+        if (wmHInput) wmHInput.value = wmBox.h.toFixed(4);
+      }
+
+      function drawWmCanvas() {
+        if (!wmCanvas || !wmMediaImg) return;
+        const maxW = 560;
+        const scale = Math.min(1, maxW / wmMediaImg.width);
+        wmCanvas.width = Math.max(120, Math.round(wmMediaImg.width * scale));
+        wmCanvas.height = Math.max(90, Math.round(wmMediaImg.height * scale));
+        const ctx = wmCanvas.getContext("2d");
+        ctx.clearRect(0, 0, wmCanvas.width, wmCanvas.height);
+        ctx.drawImage(wmMediaImg, 0, 0, wmCanvas.width, wmCanvas.height);
+
+        const rx = wmBox.x * wmCanvas.width;
+        const ry = wmBox.y * wmCanvas.height;
+        const rw = wmBox.w * wmCanvas.width;
+        const rh = wmBox.h * wmCanvas.height;
+        ctx.fillStyle = "rgba(220, 38, 38, 0.28)";
+        ctx.fillRect(rx, ry, rw, rh);
+        ctx.strokeStyle = "#dc2626";
+        ctx.lineWidth = 2;
+        ctx.strokeRect(rx, ry, rw, rh);
+      }
+
+      function updateWatermarkPreview() {
+        if (!wmPreviewWrap || !wmCanvas) return;
+        if (
+          toolSlug !== "remove-watermark-image" &&
+          toolSlug !== "remove-watermark-video"
+        ) {
+          return;
+        }
+        if (!selectedFiles.length) {
+          wmPreviewWrap.style.display = "none";
+          return;
+        }
+        const first = selectedFiles[0];
+        if (toolSlug === "remove-watermark-image" && /\.(jpe?g|png|webp|bmp|tiff?)$/i.test(first.name)) {
+          const reader = new FileReader();
+          reader.onload = function (ev) {
+            const img = new Image();
+            img.onload = function () {
+              wmMediaImg = img;
+              wmPreviewWrap.style.display = "block";
+              drawWmCanvas();
+            };
+            img.src = ev.target.result;
+          };
+          reader.readAsDataURL(first);
+        } else if (toolSlug === "remove-watermark-video") {
+          const url = URL.createObjectURL(first);
+          const video = document.createElement("video");
+          video.muted = true;
+          video.playsInline = true;
+          video.preload = "metadata";
+          video.src = url;
+          video.onloadeddata = function () {
+            video.currentTime = Math.min(0.5, (video.duration || 0) / 2);
+          };
+          video.onseeked = function () {
+            const off = document.createElement("canvas");
+            off.width = video.videoWidth || 640;
+            off.height = video.videoHeight || 360;
+            off.getContext("2d").drawImage(video, 0, 0, off.width, off.height);
+            wmMediaImg = off;
+            wmPreviewWrap.style.display = "block";
+            drawWmCanvas();
+            URL.revokeObjectURL(url);
+          };
+        }
+      }
+
+      if (wmPresetSelect) {
+        wmPresetSelect.addEventListener("change", function () {
+          if (wmPresetSelect.value !== "custom") {
+            applyWmPreset(wmPresetSelect.value);
+          }
+        });
+      }
+
+      if (wmCanvas) {
+        function getCanvasNorm(e) {
+          const rect = wmCanvas.getBoundingClientRect();
+          return {
+            x: Math.max(0, Math.min(1, (e.clientX - rect.left) / (rect.width || 1))),
+            y: Math.max(0, Math.min(1, (e.clientY - rect.top) / (rect.height || 1))),
+          };
+        }
+        wmCanvas.addEventListener("pointerdown", function (e) {
+          if (!wmMediaImg) return;
+          wmDragging = true;
+          wmStart = getCanvasNorm(e);
+          if (wmPresetSelect) wmPresetSelect.value = "custom";
+          wmCanvas.setPointerCapture(e.pointerId);
+        });
+        wmCanvas.addEventListener("pointermove", function (e) {
+          if (!wmDragging) return;
+          const cur = getCanvasNorm(e);
+          wmBox = {
+            x: Math.min(wmStart.x, cur.x),
+            y: Math.min(wmStart.y, cur.y),
+            w: Math.max(0.02, Math.abs(cur.x - wmStart.x)),
+            h: Math.max(0.02, Math.abs(cur.y - wmStart.y)),
+          };
+          syncWmInputs();
+          drawWmCanvas();
+        });
+        wmCanvas.addEventListener("pointerup", function () {
+          wmDragging = false;
+        });
+        wmCanvas.addEventListener("pointercancel", function () {
+          wmDragging = false;
+        });
+      }
+
+      function updateManualCropVisibility() {
+        if (!manualCropWrap || !cropModeSelect) return;
+        const singleImg =
+          selectedFiles.length === 1 &&
+          /\.(jpe?g|png|webp|bmp|tiff?)$/i.test(selectedFiles[0].name);
+        if (!singleImg) {
+          cropModeSelect.value = "auto";
+          manualCropWrap.classList.remove("show");
+          return;
+        }
+        if (cropModeSelect.value === "manual") {
+          manualCropWrap.classList.add("show");
+          const reader = new FileReader();
+          reader.onload = function (ev) {
+            const img = new Image();
+            img.onload = function () {
+              cropImg = img;
+              cropOffsetX = 0;
+              cropOffsetY = 0;
+              drawCropCanvas();
+            };
+            img.src = ev.target.result;
+          };
+          reader.readAsDataURL(selectedFiles[0]);
+        } else {
+          manualCropWrap.classList.remove("show");
+        }
+      }
+
+      function drawCropCanvas() {
+        if (!cropCanvas || !cropImg) return;
+        const ctx = cropCanvas.getContext("2d");
+        const tw = Math.max(
+          50,
+          Number(faceWidthInput ? faceWidthInput.value : 400) || 400,
+        );
+        const th = Math.max(
+          50,
+          Number(faceHeightInput ? faceHeightInput.value : 400) || 400,
+        );
+        const cw = 400;
+        const ch = Math.max(120, Math.round((400 * th) / tw));
+        cropCanvas.width = cw;
+        cropCanvas.height = ch;
+
+        const zoom = Number(cropZoom ? cropZoom.value : 1.2) || 1.2;
+        if (cropZoomVal) cropZoomVal.textContent = zoom.toFixed(1) + "x";
+
+        const coverScale = Math.max(cw / cropImg.width, ch / cropImg.height);
+        const scale = coverScale * zoom;
+        const drawW = cropImg.width * scale;
+        const drawH = cropImg.height * scale;
+
+        const maxOffX = Math.max(0, (drawW - cw) / 2);
+        const maxOffY = Math.max(0, (drawH - ch) / 2);
+        cropOffsetX = Math.max(-maxOffX, Math.min(maxOffX, cropOffsetX));
+        cropOffsetY = Math.max(-maxOffY, Math.min(maxOffY, cropOffsetY));
+
+        const x = (cw - drawW) / 2 + cropOffsetX;
+        const y = (ch - drawH) / 2 + cropOffsetY;
+
+        ctx.clearRect(0, 0, cw, ch);
+        ctx.drawImage(cropImg, x, y, drawW, drawH);
+
+        const rx = Math.max(0, -x / drawW);
+        const ry = Math.max(0, -y / drawH);
+        const rw = Math.min(1 - rx, cw / drawW);
+        const rh = Math.min(1 - ry, ch / drawH);
+        if (cropXInput) cropXInput.value = rx.toFixed(5);
+        if (cropYInput) cropYInput.value = ry.toFixed(5);
+        if (cropWInput) cropWInput.value = rw.toFixed(5);
+        if (cropHInput) cropHInput.value = rh.toFixed(5);
+      }
+
+      if (cropModeSelect) {
+        cropModeSelect.addEventListener("change", updateManualCropVisibility);
+      }
+      if (cropZoom) {
+        cropZoom.addEventListener("input", drawCropCanvas);
+      }
+      if (faceWidthInput) {
+        faceWidthInput.addEventListener("change", drawCropCanvas);
+      }
+      if (faceHeightInput) {
+        faceHeightInput.addEventListener("change", drawCropCanvas);
+      }
+      if (cropCanvas) {
+        cropCanvas.addEventListener("pointerdown", function (e) {
+          if (!cropImg) return;
+          isDraggingCrop = true;
+          dragStartX = e.clientX;
+          dragStartY = e.clientY;
+          dragOrigX = cropOffsetX;
+          dragOrigY = cropOffsetY;
+          cropCanvas.setPointerCapture(e.pointerId);
+        });
+        cropCanvas.addEventListener("pointermove", function (e) {
+          if (!isDraggingCrop || !cropImg) return;
+          const rect = cropCanvas.getBoundingClientRect();
+          const ratio = cropCanvas.width / (rect.width || 1);
+          cropOffsetX = dragOrigX + (e.clientX - dragStartX) * ratio;
+          cropOffsetY = dragOrigY + (e.clientY - dragStartY) * ratio;
+          drawCropCanvas();
+        });
+        cropCanvas.addEventListener("pointerup", function () {
+          isDraggingCrop = false;
+        });
+        cropCanvas.addEventListener("pointercancel", function () {
+          isDraggingCrop = false;
+        });
       }
 
       clearButton.addEventListener("click", function () {
@@ -887,6 +1694,7 @@
 
         selectedFiles = [];
         fileInput.value = "";
+        if (folderInput) folderInput.value = "";
         fileItems.innerHTML = "";
         fileCount.textContent = "(0)";
         selectedFileBox.classList.remove("show");
@@ -894,6 +1702,7 @@
         processButton.disabled = true;
         processButton.innerHTML = "Process & Download →";
         selectButton.disabled = false;
+        if (folderButton) folderButton.disabled = false;
         clearButton.disabled = false;
         progressSection.classList.remove("show");
         counts.classList.remove("show");
@@ -906,6 +1715,8 @@
         downloadedCount.textContent = "0";
         missingCount.textContent = "0";
         failedCount.textContent = "0";
+        cropImg = null;
+        if (manualCropWrap) manualCropWrap.classList.remove("show");
       }
 
       form.addEventListener("submit", function (event) {
@@ -914,14 +1725,49 @@
         if (isProcessing || !selectedFiles.length) return;
 
         if (toolSlug === "url-images") {
-          startUrlImageProcess();
+          startAsyncJob(
+            "/tool/url-images/start",
+            "Processing images...",
+            "images.zip",
+          );
+        } else if (toolSlug === "face") {
+          startAsyncJob(
+            "/tool/face/start",
+            "Cropping faces...",
+            "face_images.zip",
+          );
+        } else if (toolSlug === "compress-image") {
+          startAsyncJob(
+            "/tool/compress-image/start",
+            "Compressing images...",
+            "compressed_images.zip",
+          );
+        } else if (toolSlug === "remove-watermark-image") {
+          startAsyncJob(
+            "/tool/remove-watermark-image/start",
+            "Removing watermarks...",
+            "watermark_removed_images.zip",
+          );
+        } else if (toolSlug === "remove-watermark-video") {
+          startAsyncJob(
+            "/tool/remove-watermark-video/start",
+            "Removing video watermark...",
+            "video_nowm.mp4",
+          );
+        } else if (toolSlug === "resize-image") {
+          startAsyncJob(
+            "/tool/resize-image/start",
+            "Resizing images...",
+            "resized_images.zip",
+          );
         } else {
           startNormalProcess();
         }
       });
 
-      function startUrlImageProcess() {
+      function startAsyncJob(endpoint, processingLabel, defaultZipName) {
         isProcessing = true;
+        activeDownloadName = defaultZipName;
 
         progressSection.classList.add("show");
         counts.classList.remove("show");
@@ -934,6 +1780,7 @@
         processButton.disabled = true;
         clearButton.disabled = true;
         selectButton.disabled = true;
+        if (folderButton) folderButton.disabled = true;
 
         processButton.innerHTML =
           '<span class="processing-spinner"></span>Uploading...';
@@ -941,7 +1788,7 @@
         const formData = new FormData(form);
         const xhr = new XMLHttpRequest();
 
-        xhr.open("POST", "/tool/url-images/start", true);
+        xhr.open("POST", endpoint, true);
         xhr.responseType = "json";
 
         xhr.upload.onprogress = function (event) {
@@ -966,12 +1813,16 @@
             return;
           }
 
-          setProgress(0, "Processing images...");
+          if (result.downloadName) {
+            activeDownloadName = result.downloadName;
+          }
+
+          setProgress(0, processingLabel);
           statusMessage.textContent = "Upload completed";
           counts.classList.add("show");
 
           processButton.innerHTML =
-            '<span class="processing-spinner"></span>Processing images...';
+            '<span class="processing-spinner"></span>' + processingLabel;
 
           pollJobProgress(result.jobId);
         };
@@ -1041,8 +1892,7 @@
               progressTimer = null;
 
               setProgress(100, "Completed");
-              statusMessage.textContent =
-                downloaded + " images downloaded. Starting ZIP download...";
+              statusMessage.textContent = "Done! Starting download...";
 
               await downloadJob(jobId);
               return;
@@ -1082,7 +1932,7 @@
 
           const a = document.createElement("a");
           a.href = url;
-          a.download = "images.zip";
+          a.download = activeDownloadName || "images.zip";
 
           document.body.appendChild(a);
           a.click();

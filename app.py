@@ -4,7 +4,7 @@ from flask import Flask, render_template, request, send_file, redirect, url_for,
 from werkzeug.utils import secure_filename
 
 import fitz  # PyMuPDF
-from PIL import Image
+from PIL import Image, ImageOps, ImageFilter
 from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen import canvas
 from reportlab.lib.pagesizes import A4
@@ -13,6 +13,8 @@ from docx import Document
 from openpyxl import Workbook, load_workbook
 import pandas as pd
 import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 from urllib.parse import urlparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -53,6 +55,11 @@ TOOLS = {
     'csv-to-excel': ('CSV to Excel', 'Convert'),
     'excel-to-csv': ('Excel to CSV', 'Convert'),
     'images-to-docx': ('Images to DOCX', 'Convert'),
+    'face': ('Face Crop & Compress (400×400)', 'Image'),
+    'compress-image': ('Image Compressor (Target KB)', 'Image'),
+    'remove-watermark-image': ('Remove Watermark (Image)', 'Image'),
+    'resize-image': ('Bulk Resize & Convert Images', 'Image'),
+    'remove-watermark-video': ('Remove Watermark (Video)', 'Video'),
     'url-images': ('Download Images from CSV/Excel URLs', 'Download'),
 }
 
@@ -357,7 +364,34 @@ def build_url_image_records(df):
     return records, missing
 
 
+def build_fast_session(pool_size=32):
+    session = requests.Session()
+    retry = Retry(
+        total=2,
+        connect=2,
+        read=2,
+        backoff_factor=0.35,
+        status_forcelist=[429, 500, 502, 503, 504],
+        allowed_methods=['GET'],
+        raise_on_status=False,
+    )
+    adapter = HTTPAdapter(
+        pool_connections=pool_size,
+        pool_maxsize=pool_size,
+        max_retries=retry,
+    )
+    session.mount('http://', adapter)
+    session.mount('https://', adapter)
+    session.headers.update({
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Accept': 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
+    })
+    return session
+
+
 def process_url_images_job(job_id, src, d):
+    start_ts = time.time()
+    session = None
     try:
         set_job_progress(
             job_id,
@@ -395,8 +429,7 @@ def process_url_images_job(job_id, src, d):
 
         failed = []
         used = {}
-        downloaded_count = 0
-        failed_count = 0
+        missing_unique = list(dict.fromkeys(missing))
 
         set_job_progress(
             job_id,
@@ -406,9 +439,9 @@ def process_url_images_job(job_id, src, d):
             processed=0,
             downloaded=0,
             failed=0,
-            missing=len(dict.fromkeys(missing)),
+            missing=len(missing_unique),
             percent=0,
-            message=f'Processing images... 0 / {total}'
+            message=f'Downloading images... 0 / {total}'
         )
 
         processed_count = 0
@@ -418,93 +451,67 @@ def process_url_images_job(job_id, src, d):
         counter_lock = threading.Lock()
         name_lock = threading.Lock()
 
-        MAX_WORKERS = 12
+        MAX_WORKERS = 24
+        session = build_fast_session(pool_size=MAX_WORKERS + 8)
 
         def download_one_image(index, record):
             url = record['url']
             preferred_name = record['name']
 
             try:
-                response = requests.get(
+                with session.get(
                     url,
-                    timeout=(5, 15),
-                    allow_redirects=True
-                )
+                    timeout=(4, 15),
+                    allow_redirects=True,
+                    stream=True
+                ) as response:
+                    response.raise_for_status()
 
-                response.raise_for_status()
+                    content_type = response.headers.get('content-type', '').lower()
+                    if (
+                        content_type
+                        and 'text/html' in content_type
+                        and not re.search(r'\.(jpg|jpeg|png|webp|gif)(\?|$)', url, re.I)
+                    ):
+                        raise ValueError('URL returned HTML instead of an image')
 
-                content_type = response.headers.get(
-                    'content-type',
-                    ''
-                ).lower()
+                    ext = get_image_extension(url, response)
 
-                if (
-                    'image' not in content_type
-                    and not re.search(
-                        r'\.(jpg|jpeg|png|webp|gif)(\?|$)',
-                        url,
-                        re.I
-                    )
-                ):
-                    raise ValueError('Not an image')
+                    if preferred_name:
+                        base = f'{preferred_name}{ext}'
+                    else:
+                        url_name = Path(urlparse(url).path).name
+                        base = secure_filename(url_name)
+                        if not base:
+                            base = f'image_{index}{ext}'
+                        if not os.path.splitext(base)[1]:
+                            base += ext
 
-                ext = get_image_extension(
-                    url,
-                    response
-                )
+                    stem, suffix = os.path.splitext(base)
+                    if not suffix:
+                        suffix = ext
 
-                if preferred_name:
-                    base = f'{preferred_name}{ext}'
-                else:
-                    url_name = Path(
-                        urlparse(url).path
-                    ).name
+                    original_base = f'{stem}{suffix}'
 
-                    base = secure_filename(
-                        url_name
-                    )
+                    with name_lock:
+                        count = used.get(original_base, 0)
+                        used[original_base] = count + 1
+                        if count:
+                            base = f'{stem}_{count + 1}{suffix}'
 
-                    if not base:
-                        base = f'image_{index}{ext}'
+                    save_path = imgdir / base
+                    bytes_written = 0
+                    with open(save_path, 'wb') as fh:
+                        for chunk in response.iter_content(chunk_size=65536):
+                            if chunk:
+                                fh.write(chunk)
+                                bytes_written += len(chunk)
 
-                    if not os.path.splitext(base)[1]:
-                        base += ext
+                    if bytes_written == 0:
+                        save_path.unlink(missing_ok=True)
+                        raise ValueError('Empty response')
 
-                stem, suffix = os.path.splitext(
-                    base
-                )
-
-                if not suffix:
-                    suffix = ext
-
-                original_base = f'{stem}{suffix}'
-
-                with name_lock:
-                    count = used.get(
-                        original_base,
-                        0
-                    )
-
-                    used[original_base] = count + 1
-
-                    if count:
-                        base = (
-                            f'{stem}_'
-                            f'{count + 1}'
-                            f'{suffix}'
-                        )
-
-                save_path = imgdir / base
-
-                save_path.write_bytes(
-                    response.content
-                )
-
-                return {
-                    'success': True,
-                    'name': base,
-                    'url': url
-                }
+                    return {'success': True, 'name': base, 'url': url}
 
             except Exception as e:
                 return {
@@ -514,22 +521,11 @@ def process_url_images_job(job_id, src, d):
                     'error': str(e)
                 }
 
-        with ThreadPoolExecutor(
-            max_workers=MAX_WORKERS
-        ) as executor:
-
-            futures = {
-                executor.submit(
-                    download_one_image,
-                    idx,
-                    record
-                ): record
-
-                for idx, record in enumerate(
-                    unique_records,
-                    1
-                )
-            }
+        with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
+            futures = [
+                executor.submit(download_one_image, idx, record)
+                for idx, record in enumerate(unique_records, 1)
+            ]
 
             for future in as_completed(futures):
                 result = future.result()
@@ -541,23 +537,11 @@ def process_url_images_job(job_id, src, d):
                         downloaded_count += 1
                     else:
                         failed_count += 1
-
                         failed.append(
-                            f"{result['name'] or result['url']} :: "
-                            f"{result['error']}"
+                            f"{result['name'] or result['url']} :: {result['error']}"
                         )
 
-                    percent = (
-                        round(
-                            (
-                                processed_count /
-                                total
-                            ) * 100
-                        )
-                        if total
-                        else 100
-                    )
-
+                    percent = round((processed_count / total) * 100) if total else 100
                     set_job_progress(
                         job_id,
                         status='processing',
@@ -566,34 +550,19 @@ def process_url_images_job(job_id, src, d):
                         processed=processed_count,
                         downloaded=downloaded_count,
                         failed=failed_count,
-                        missing=len(
-                            dict.fromkeys(
-                                missing
-                            )
-                        ),
+                        missing=len(missing_unique),
                         percent=percent,
-                        message=(
-                            f'Processing images... '
-                            f'{processed_count} / {total}'
-                        )
+                        message=f'Downloading images... {processed_count} / {total}'
                     )
 
-        image_files = [
-            p for p in imgdir.iterdir()
-            if p.is_file()
-        ]
+        elapsed = round(time.time() - start_ts, 1)
+        image_files = [p for p in imgdir.iterdir() if p.is_file()]
 
-        if missing:
-            (d / 'missing_images.txt').write_text(
-                '\n'.join(dict.fromkeys(missing)),
-                encoding='utf-8'
-            )
+        if missing_unique:
+            (d / 'missing_images.txt').write_text('\n'.join(missing_unique), encoding='utf-8')
 
         if failed:
-            (d / 'failed_urls.txt').write_text(
-                '\n'.join(failed),
-                encoding='utf-8'
-            )
+            (d / 'failed_urls.txt').write_text('\n'.join(failed), encoding='utf-8')
 
         summary_file = d / 'download_summary.txt'
         summary_file.write_text(
@@ -601,8 +570,9 @@ def process_url_images_job(job_id, src, d):
                 f'Total rows: {len(df)}',
                 f'URLs found: {total}',
                 f'Downloaded: {downloaded_count}',
-                f'Missing photo: {len(dict.fromkeys(missing))}',
+                f'Missing photo: {len(missing_unique)}',
                 f'Failed: {failed_count}',
+                f'Time taken: {elapsed} sec',
             ]),
             encoding='utf-8'
         )
@@ -617,35 +587,19 @@ def process_url_images_job(job_id, src, d):
             processed=total,
             downloaded=downloaded_count,
             failed=failed_count,
-            missing=len(dict.fromkeys(missing)),
+            missing=len(missing_unique),
             percent=100,
             message='Creating ZIP...'
         )
 
-        with zipfile.ZipFile(
-            z,
-            'w',
-            zipfile.ZIP_DEFLATED
-        ) as zz:
+        with zipfile.ZipFile(z, 'w', zipfile.ZIP_STORED) as zz:
             for p in image_files:
                 zz.write(p, arcname=p.name)
-
-            zz.write(
-                summary_file,
-                arcname='download_summary.txt'
-            )
-
-            if missing:
-                zz.write(
-                    d / 'missing_images.txt',
-                    arcname='missing_images.txt'
-                )
-
+            zz.write(summary_file, arcname='download_summary.txt')
+            if missing_unique:
+                zz.write(d / 'missing_images.txt', arcname='missing_images.txt')
             if failed:
-                zz.write(
-                    d / 'failed_urls.txt',
-                    arcname='failed_urls.txt'
-                )
+                zz.write(d / 'failed_urls.txt', arcname='failed_urls.txt')
 
         set_job_progress(
             job_id,
@@ -655,10 +609,11 @@ def process_url_images_job(job_id, src, d):
             processed=total,
             downloaded=downloaded_count,
             failed=failed_count,
-            missing=len(dict.fromkeys(missing)),
+            missing=len(missing_unique),
             percent=100,
-            message='Completed',
-            zip=str(z)
+            message=f'Completed in {elapsed}s',
+            zip=str(z),
+            download_name='images.zip'
         )
 
     except Exception as e:
@@ -674,6 +629,12 @@ def process_url_images_job(job_id, src, d):
             message=str(e),
             percent=0
         )
+    finally:
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
 
 
 @app.route('/tool/url-images/start', methods=['POST'])
@@ -781,25 +742,1263 @@ def tool_download(job_id):
             'error': 'Download file not found'
         }), 404
 
-    file_data = zip_path.read_bytes()
-    stream = io.BytesIO(file_data)
-    stream.seek(0)
-
+    download_name = job.get('download_name') or 'images.zip'
     job_dir = Path(job.get('dir') or zip_path.parent)
-
-    shutil.rmtree(
-        job_dir,
-        ignore_errors=True
-    )
 
     with JOBS_LOCK:
         JOBS.pop(job_id, None)
 
-    return send_file(
-        stream,
+    resp = send_file(
+        zip_path,
         as_attachment=True,
-        download_name='images.zip'
+        download_name=download_name
     )
+
+    def _cleanup_job_dir():
+        try:
+            shutil.rmtree(job_dir, ignore_errors=True)
+        except Exception:
+            pass
+
+    resp.call_on_close(_cleanup_job_dir)
+    return resp
+
+
+IMAGE_EXTENSIONS = {'.jpg', '.jpeg', '.png', '.webp', '.bmp', '.tif', '.tiff'}
+
+
+def collect_input_images(uploaded_files, d):
+    extract_dir = d / 'input_extracted'
+    upload_dir = d / 'input_uploads'
+    extract_dir.mkdir(parents=True, exist_ok=True)
+    upload_dir.mkdir(parents=True, exist_ok=True)
+
+    images = []
+    used_names = {}
+
+    def unique_out_stem(raw_name):
+        stem = Path(raw_name).stem
+        safe_stem = secure_filename(stem) or 'image'
+        count = used_names.get(safe_stem, 0)
+        used_names[safe_stem] = count + 1
+        if count:
+            return f'{safe_stem}_{count + 1}'
+        return safe_stem
+
+    for f in uploaded_files:
+        if not f or not f.filename:
+            continue
+
+        original_name = Path(f.filename).name
+        safe_name = secure_filename(original_name)
+        if not safe_name:
+            continue
+
+        ext = Path(safe_name).suffix.lower()
+        if ext == '.zip':
+            zip_path = upload_dir / f'{uuid.uuid4().hex}_{safe_name}'
+            f.save(zip_path)
+            with zipfile.ZipFile(zip_path, 'r') as zf:
+                for info in zf.infolist():
+                    if info.is_dir():
+                        continue
+                    member_name = info.filename
+                    if '__MACOSX' in member_name or Path(member_name).name.startswith('._'):
+                        continue
+                    m_ext = Path(member_name).suffix.lower()
+                    if m_ext not in IMAGE_EXTENSIONS:
+                        continue
+                    target_name = f'{uuid.uuid4().hex}_{secure_filename(Path(member_name).name) or "image" + m_ext}'
+                    target_path = extract_dir / target_name
+                    with zf.open(info) as src_fh, open(target_path, 'wb') as dst_fh:
+                        shutil.copyfileobj(src_fh, dst_fh)
+                    images.append((target_path, unique_out_stem(Path(member_name).name)))
+        elif ext in IMAGE_EXTENSIONS:
+            target_name = f'{uuid.uuid4().hex}_{safe_name}'
+            target_path = upload_dir / target_name
+            f.save(target_path)
+            images.append((target_path, unique_out_stem(original_name)))
+
+    return images
+
+
+def prepare_rgb_image(im):
+    im = ImageOps.exif_transpose(im)
+    if im.mode in ('RGBA', 'LA', 'PA'):
+        bg = Image.new('RGB', im.size, (255, 255, 255))
+        alpha = im.split()[-1]
+        bg.paste(im.convert('RGB'), mask=alpha)
+        return bg
+    if im.mode == 'P':
+        if 'transparency' in im.info:
+            rgba = im.convert('RGBA')
+            bg = Image.new('RGB', rgba.size, (255, 255, 255))
+            bg.paste(rgba.convert('RGB'), mask=rgba.split()[-1])
+            return bg
+        return im.convert('RGB')
+    if im.mode != 'RGB':
+        return im.convert('RGB')
+    return im
+
+
+def encode_jpeg_bytes(im, quality):
+    buf = io.BytesIO()
+    im.save(buf, format='JPEG', quality=int(quality), optimize=True, progressive=True)
+    return buf.getvalue()
+
+
+def compress_pil_to_max_kb(im, max_kb, out_path, default_quality=88):
+    work = im
+    if not max_kb or max_kb <= 0:
+        data = encode_jpeg_bytes(work, default_quality)
+        Path(out_path).write_bytes(data)
+        return len(data), work.width, work.height, default_quality
+
+    target_bytes = int(max_kb * 1024)
+
+    def best_quality_under_target(img, min_q=15, max_q=95):
+        low_data = encode_jpeg_bytes(img, min_q)
+        if len(low_data) > target_bytes:
+            return None, min_q
+        best_data = low_data
+        best_q = min_q
+        lo, hi = min_q + 1, max_q
+        while lo <= hi:
+            mid = (lo + hi) // 2
+            data = encode_jpeg_bytes(img, mid)
+            if len(data) <= target_bytes:
+                best_data = data
+                best_q = mid
+                lo = mid + 1
+            else:
+                hi = mid - 1
+        return best_data, best_q
+
+    data, used_q = best_quality_under_target(work, min_q=15, max_q=95)
+    if data is not None:
+        Path(out_path).write_bytes(data)
+        return len(data), work.width, work.height, used_q
+
+    # Progressively resize down if quality alone cannot reach target KB
+    cur = work
+    while cur.width > 64 and cur.height > 64:
+        new_w = max(64, int(cur.width * 0.85))
+        new_h = max(64, int(cur.height * 0.85))
+        if new_w == cur.width and new_h == cur.height:
+            break
+        cur = work.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        data, used_q = best_quality_under_target(cur, min_q=12, max_q=85)
+        if data is not None:
+            Path(out_path).write_bytes(data)
+            return len(data), cur.width, cur.height, used_q
+
+    # Final fallback for very small target KB
+    for q in (10, 7, 5):
+        data = encode_jpeg_bytes(cur, q)
+        if len(data) <= target_bytes:
+            Path(out_path).write_bytes(data)
+            return len(data), cur.width, cur.height, q
+
+    while cur.width > 32 and cur.height > 32:
+        cur = cur.resize((max(32, int(cur.width * 0.8)), max(32, int(cur.height * 0.8))), Image.Resampling.LANCZOS)
+        data = encode_jpeg_bytes(cur, 5)
+        if len(data) <= target_bytes:
+            Path(out_path).write_bytes(data)
+            return len(data), cur.width, cur.height, 5
+
+    data = encode_jpeg_bytes(cur, 5)
+    Path(out_path).write_bytes(data)
+    return len(data), cur.width, cur.height, 5
+
+
+def crop_to_aspect_box(im, cx, cy, box_w, box_h, target_w, target_h):
+    img_w, img_h = im.size
+    box_w = min(box_w, img_w)
+    box_h = min(box_h, img_h)
+
+    x1 = cx - box_w / 2.0
+    y1 = cy - box_h / 2.0
+    x2 = x1 + box_w
+    y2 = y1 + box_h
+
+    if x1 < 0:
+        x2 -= x1
+        x1 = 0
+    if x2 > img_w:
+        x1 -= (x2 - img_w)
+        x2 = img_w
+    if y1 < 0:
+        y2 -= y1
+        y1 = 0
+    if y2 > img_h:
+        y1 -= (y2 - img_h)
+        y2 = img_h
+
+    x1 = max(0, int(round(x1)))
+    y1 = max(0, int(round(y1)))
+    x2 = min(img_w, int(round(x2)))
+    y2 = min(img_h, int(round(y2)))
+
+    cropped = im.crop((x1, y1, max(x1 + 1, x2), max(y1 + 1, y2)))
+    return cropped.resize((target_w, target_h), Image.Resampling.LANCZOS)
+
+
+def detect_and_crop_face(im, target_w=400, target_h=400, padding_pct=35, manual_crop=None):
+    img_w, img_h = im.size
+    aspect = target_w / float(target_h)
+
+    if manual_crop is not None:
+        rx, ry, rw, rh = manual_crop
+        x1 = max(0, int(round(rx * img_w)))
+        y1 = max(0, int(round(ry * img_h)))
+        x2 = min(img_w, int(round((rx + rw) * img_w)))
+        y2 = min(img_h, int(round((ry + rh) * img_h)))
+        if x2 > x1 + 4 and y2 > y1 + 4:
+            cropped = im.crop((x1, y1, x2, y2)).resize((target_w, target_h), Image.Resampling.LANCZOS)
+            return cropped, True, 'manual'
+
+    detected = False
+    face_box = None
+    try:
+        import cv2
+        import numpy as np
+
+        arr = np.array(im)
+        gray = cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+        gray = cv2.equalizeHist(gray)
+        cascade_path = cv2.data.haarcascades + 'haarcascade_frontalface_default.xml'
+        cascade = cv2.CascadeClassifier(cascade_path)
+
+        min_dim = max(30, int(min(img_w, img_h) * 0.12))
+        faces = cascade.detectMultiScale(
+            gray,
+            scaleFactor=1.1,
+            minNeighbors=5,
+            minSize=(min_dim, min_dim)
+        )
+        if len(faces) > 0:
+            face_box = max(faces, key=lambda b: b[2] * b[3])
+            detected = True
+    except Exception:
+        detected = False
+
+    if detected and face_box is not None:
+        fx, fy, fw, fh = [float(v) for v in face_box]
+        pad = max(0.0, float(padding_pct) / 100.0)
+        # Slightly more headroom above the face so hair fits cleanly
+        cx = fx + fw / 2.0
+        cy = fy + fh * 0.45
+        desired_w = fw * (1.0 + pad * 2.0)
+        desired_h = fh * (1.0 + pad * 2.2)
+
+        if desired_w / desired_h > aspect:
+            box_w = desired_w
+            box_h = box_w / aspect
+        else:
+            box_h = desired_h
+            box_w = box_h * aspect
+
+        if box_w > img_w:
+            box_w = img_w
+            box_h = box_w / aspect
+        if box_h > img_h:
+            box_h = img_h
+            box_w = box_h * aspect
+
+        return crop_to_aspect_box(im, cx, cy, box_w, box_h, target_w, target_h), True, 'detected'
+
+    # Smart portrait fallback: upper-center crop so head is not cut off
+    if img_w / float(img_h) > aspect:
+        box_h = img_h
+        box_w = box_h * aspect
+        cx = img_w / 2.0
+        cy = img_h / 2.0
+    else:
+        box_w = img_w
+        box_h = box_w / aspect
+        cx = img_w / 2.0
+        cy = box_h / 2.0 + (img_h - box_h) * 0.15
+
+    return crop_to_aspect_box(im, cx, cy, box_w, box_h, target_w, target_h), False, 'fallback'
+
+
+def process_face_job(job_id, images, d, target_w, target_h, padding_pct, max_kb, manual_crop):
+    try:
+        total = len(images)
+        if total == 0:
+            raise ValueError('No valid image files found.')
+
+        outdir = d / 'face_images'
+        outdir.mkdir(parents=True, exist_ok=True)
+
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='images',
+            total=total,
+            processed=0,
+            downloaded=0,
+            failed=0,
+            missing=0,
+            percent=0,
+            message=f'Processing face crops... 0 / {total}'
+        )
+
+        processed_count = 0
+        detected_count = 0
+        fallback_count = 0
+        failed_count = 0
+        summary_lines = [
+            f'Target Size: {target_w}x{target_h} px',
+            f'Padding: {padding_pct}%',
+            f'Max KB: {max_kb if max_kb else "No limit"}',
+            ''
+        ]
+        output_files = []
+
+        for src_path, out_stem in images:
+            try:
+                with Image.open(src_path) as raw_im:
+                    rgb_im = prepare_rgb_image(raw_im)
+                    cropped, found_face, mode = detect_and_crop_face(
+                        rgb_im,
+                        target_w=target_w,
+                        target_h=target_h,
+                        padding_pct=padding_pct,
+                        manual_crop=manual_crop if total == 1 else None
+                    )
+                    out_path = outdir / f'{out_stem}.jpg'
+                    size_bytes, w, h, q = compress_pil_to_max_kb(cropped, max_kb, out_path, default_quality=90)
+                    output_files.append(out_path)
+                    if found_face:
+                        detected_count += 1
+                    else:
+                        fallback_count += 1
+                    summary_lines.append(
+                        f'{out_stem}.jpg | {mode} | {w}x{h} | {round(size_bytes / 1024, 1)} KB | q={q}'
+                    )
+            except Exception as e:
+                failed_count += 1
+                summary_lines.append(f'{out_stem} | FAILED | {e}')
+
+            processed_count += 1
+            percent = round((processed_count / total) * 100) if total else 100
+            set_job_progress(
+                job_id,
+                status='processing',
+                phase='images',
+                total=total,
+                processed=processed_count,
+                downloaded=detected_count,
+                failed=failed_count,
+                missing=fallback_count,
+                percent=percent,
+                message=f'Processing face crops... {processed_count} / {total}'
+            )
+
+        if not output_files:
+            raise ValueError('Could not process any image.')
+
+        if len(output_files) == 1:
+            single_out = output_files[0]
+            set_job_progress(
+                job_id,
+                status='completed',
+                phase='completed',
+                total=total,
+                processed=processed_count,
+                downloaded=detected_count,
+                failed=failed_count,
+                missing=fallback_count,
+                percent=100,
+                message='Completed',
+                zip=str(single_out),
+                download_name=single_out.name
+            )
+            return
+
+        summary_file = d / 'face_summary.txt'
+        summary_file.write_text('\n'.join(summary_lines), encoding='utf-8')
+
+        z = d / 'face_images.zip'
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='zip',
+            total=total,
+            processed=total,
+            downloaded=detected_count,
+            failed=failed_count,
+            missing=fallback_count,
+            percent=100,
+            message='Creating ZIP...'
+        )
+
+        with zipfile.ZipFile(z, 'w', zipfile.ZIP_STORED) as zz:
+            for p in output_files:
+                zz.write(p, arcname=p.name)
+            zz.write(summary_file, arcname='face_summary.txt')
+
+        set_job_progress(
+            job_id,
+            status='completed',
+            phase='completed',
+            total=total,
+            processed=total,
+            downloaded=detected_count,
+            failed=failed_count,
+            missing=fallback_count,
+            percent=100,
+            message='Completed',
+            zip=str(z),
+            download_name='face_images.zip'
+        )
+    except Exception as e:
+        shutil.rmtree(d, ignore_errors=True)
+        set_job_progress(
+            job_id,
+            status='failed',
+            phase='failed',
+            message=str(e),
+            percent=0
+        )
+
+
+def process_compress_image_job(job_id, images, d, max_kb):
+    try:
+        total = len(images)
+        if total == 0:
+            raise ValueError('No valid image files found.')
+
+        outdir = d / 'compressed_images'
+        outdir.mkdir(parents=True, exist_ok=True)
+
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='images',
+            total=total,
+            processed=0,
+            downloaded=0,
+            failed=0,
+            missing=0,
+            percent=0,
+            message=f'Compressing images... 0 / {total}'
+        )
+
+        processed_count = 0
+        ok_count = 0
+        under_target_count = 0
+        failed_count = 0
+        summary_lines = [
+            f'Target Max Size: {max_kb} KB',
+            ''
+        ]
+        output_files = []
+
+        for src_path, out_stem in images:
+            try:
+                orig_kb = round(src_path.stat().st_size / 1024, 1)
+                with Image.open(src_path) as raw_im:
+                    rgb_im = prepare_rgb_image(raw_im)
+                    out_path = outdir / f'{out_stem}.jpg'
+                    size_bytes, w, h, q = compress_pil_to_max_kb(rgb_im, max_kb, out_path)
+                    new_kb = round(size_bytes / 1024, 1)
+                    output_files.append(out_path)
+                    ok_count += 1
+                    if size_bytes <= int(max_kb * 1024):
+                        under_target_count += 1
+                    summary_lines.append(
+                        f'{out_stem}.jpg | {orig_kb} KB -> {new_kb} KB | {w}x{h} | q={q}'
+                    )
+            except Exception as e:
+                failed_count += 1
+                summary_lines.append(f'{out_stem} | FAILED | {e}')
+
+            processed_count += 1
+            percent = round((processed_count / total) * 100) if total else 100
+            set_job_progress(
+                job_id,
+                status='processing',
+                phase='images',
+                total=total,
+                processed=processed_count,
+                downloaded=ok_count,
+                failed=failed_count,
+                missing=under_target_count,
+                percent=percent,
+                message=f'Compressing images... {processed_count} / {total}'
+            )
+
+        if not output_files:
+            raise ValueError('Could not compress any image.')
+
+        if len(output_files) == 1:
+            single_out = output_files[0]
+            set_job_progress(
+                job_id,
+                status='completed',
+                phase='completed',
+                total=total,
+                processed=processed_count,
+                downloaded=ok_count,
+                failed=failed_count,
+                missing=under_target_count,
+                percent=100,
+                message='Completed',
+                zip=str(single_out),
+                download_name=single_out.name
+            )
+            return
+
+        summary_file = d / 'compress_summary.txt'
+        summary_file.write_text('\n'.join(summary_lines), encoding='utf-8')
+
+        z = d / 'compressed_images.zip'
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='zip',
+            total=total,
+            processed=total,
+            downloaded=ok_count,
+            failed=failed_count,
+            missing=under_target_count,
+            percent=100,
+            message='Creating ZIP...'
+        )
+
+        with zipfile.ZipFile(z, 'w', zipfile.ZIP_STORED) as zz:
+            for p in output_files:
+                zz.write(p, arcname=p.name)
+            zz.write(summary_file, arcname='compress_summary.txt')
+
+        set_job_progress(
+            job_id,
+            status='completed',
+            phase='completed',
+            total=total,
+            processed=total,
+            downloaded=ok_count,
+            failed=failed_count,
+            missing=under_target_count,
+            percent=100,
+            message='Completed',
+            zip=str(z),
+            download_name='compressed_images.zip'
+        )
+    except Exception as e:
+        shutil.rmtree(d, ignore_errors=True)
+        set_job_progress(
+            job_id,
+            status='failed',
+            phase='failed',
+            message=str(e),
+            percent=0
+        )
+
+
+@app.route('/tool/face/start', methods=['POST'])
+def face_start():
+    uploaded_files = request.files.getlist('files')
+    if not uploaded_files or not any(f.filename for f in uploaded_files):
+        return jsonify({'error': 'Upload image(s), folder, or ZIP file'}), 400
+
+    try:
+        target_w = max(50, min(2000, int(request.form.get('width', '400') or 400)))
+        target_h = max(50, min(2000, int(request.form.get('height', '400') or 400)))
+        padding_pct = max(0, min(120, int(request.form.get('padding', '35') or 35)))
+        raw_max_kb = (request.form.get('max_kb') or '').strip()
+        max_kb = float(raw_max_kb) if raw_max_kb else None
+        if max_kb is not None and max_kb < 5:
+            return jsonify({'error': 'Max KB must be at least 5 KB'}), 400
+
+        manual_crop = None
+        crop_mode = request.form.get('crop_mode', 'auto')
+        if crop_mode == 'manual':
+            rx = float(request.form.get('crop_x', '0'))
+            ry = float(request.form.get('crop_y', '0'))
+            rw = float(request.form.get('crop_w', '1'))
+            rh = float(request.form.get('crop_h', '1'))
+            manual_crop = (rx, ry, rw, rh)
+    except ValueError:
+        return jsonify({'error': 'Invalid width, height, padding, or KB value'}), 400
+
+    job_id = str(uuid.uuid4())
+    d = Path(tempfile.mkdtemp(prefix=f'quickconvert_{job_id}_'))
+
+    try:
+        images = collect_input_images(uploaded_files, d)
+        if not images:
+            raise ValueError('No supported images found in upload (JPG, PNG, WEBP, BMP, ZIP).')
+
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='queued',
+            total=len(images),
+            processed=0,
+            downloaded=0,
+            failed=0,
+            missing=0,
+            percent=0,
+            message='Upload completed',
+            dir=str(d),
+            zip=None,
+            download_name='face_images.zip',
+            created_at=time.time()
+        )
+
+        thread = threading.Thread(
+            target=process_face_job,
+            args=(job_id, images, d, target_w, target_h, padding_pct, max_kb, manual_crop),
+            daemon=True
+        )
+        thread.start()
+
+        return jsonify({
+            'jobId': job_id,
+            'downloadName': f'{images[0][1]}.jpg' if len(images) == 1 else 'face_images.zip'
+        })
+    except Exception as e:
+        shutil.rmtree(d, ignore_errors=True)
+        with JOBS_LOCK:
+            JOBS.pop(job_id, None)
+        return jsonify({'error': str(e)}), 400
+
+
+@app.route('/tool/compress-image/start', methods=['POST'])
+def compress_image_start():
+    uploaded_files = request.files.getlist('files')
+    if not uploaded_files or not any(f.filename for f in uploaded_files):
+        return jsonify({'error': 'Upload image(s), folder, or ZIP file'}), 400
+
+    try:
+        raw_max_kb = (request.form.get('max_kb') or '50').strip()
+        max_kb = float(raw_max_kb)
+        if max_kb < 5:
+            return jsonify({'error': 'Target Max KB must be at least 5 KB'}), 400
+    except ValueError:
+        return jsonify({'error': 'Invalid KB value'}), 400
+
+    job_id = str(uuid.uuid4())
+    d = Path(tempfile.mkdtemp(prefix=f'quickconvert_{job_id}_'))
+
+    try:
+        images = collect_input_images(uploaded_files, d)
+        if not images:
+            raise ValueError('No supported images found in upload (JPG, PNG, WEBP, BMP, ZIP).')
+
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='queued',
+            total=len(images),
+            processed=0,
+            downloaded=0,
+            failed=0,
+            missing=0,
+            percent=0,
+            message='Upload completed',
+            dir=str(d),
+            zip=None,
+            download_name='compressed_images.zip',
+            created_at=time.time()
+        )
+
+        thread = threading.Thread(
+            target=process_compress_image_job,
+            args=(job_id, images, d, max_kb),
+            daemon=True
+        )
+        thread.start()
+
+        return jsonify({
+            'jobId': job_id,
+            'downloadName': f'{images[0][1]}.jpg' if len(images) == 1 else 'compressed_images.zip'
+        })
+    except Exception as e:
+        shutil.rmtree(d, ignore_errors=True)
+        with JOBS_LOCK:
+            JOBS.pop(job_id, None)
+        return jsonify({'error': str(e)}), 400
+
+
+VIDEO_EXTENSIONS = {'.mp4', '.mov', '.avi', '.mkv', '.webm', '.m4v'}
+
+
+def resolve_watermark_box(form, img_w, img_h):
+    preset = (form.get('wm_preset') or 'custom').strip().lower()
+    if preset == 'bottom-right':
+        rx, ry, rw, rh = 0.72, 0.84, 0.26, 0.14
+    elif preset == 'bottom-left':
+        rx, ry, rw, rh = 0.02, 0.84, 0.26, 0.14
+    elif preset == 'top-right':
+        rx, ry, rw, rh = 0.72, 0.02, 0.26, 0.14
+    elif preset == 'top-left':
+        rx, ry, rw, rh = 0.02, 0.02, 0.26, 0.14
+    else:
+        rx = float(form.get('wm_x', '0.72') or 0.72)
+        ry = float(form.get('wm_y', '0.84') or 0.84)
+        rw = float(form.get('wm_w', '0.25') or 0.25)
+        rh = float(form.get('wm_h', '0.13') or 0.13)
+
+    x = max(0, min(img_w - 2, int(round(rx * img_w))))
+    y = max(0, min(img_h - 2, int(round(ry * img_h))))
+    w = max(2, min(img_w - x, int(round(rw * img_w))))
+    h = max(2, min(img_h - y, int(round(rh * img_h))))
+    return x, y, w, h
+
+
+def remove_watermark_from_pil(im, box, radius=5):
+    x, y, w, h = box
+    try:
+        import cv2
+        import numpy as np
+
+        arr = np.array(im)
+        bgr = cv2.cvtColor(arr, cv2.COLOR_RGB2BGR)
+        mask = np.zeros(bgr.shape[:2], dtype=np.uint8)
+        pad = 2
+        x1 = max(0, x - pad)
+        y1 = max(0, y - pad)
+        x2 = min(bgr.shape[1], x + w + pad)
+        y2 = min(bgr.shape[0], y + h + pad)
+        mask[y1:y2, x1:x2] = 255
+        inpainted = cv2.inpaint(bgr, mask, max(1, min(15, int(radius))), cv2.INPAINT_TELEA)
+        rgb = cv2.cvtColor(inpainted, cv2.COLOR_BGR2RGB)
+        return Image.fromarray(rgb), 'inpaint'
+    except Exception:
+        # Smooth local blur fallback when OpenCV is not installed
+        out = im.copy()
+        region = out.crop((x, y, x + w, y + h))
+        blurred = region.filter(ImageFilter.GaussianBlur(radius=max(4, min(18, int(radius) * 2))))
+        out.paste(blurred, (x, y))
+        return out, 'blur-fallback'
+
+
+def process_remove_watermark_image_job(job_id, images, d, form_params, radius):
+    try:
+        total = len(images)
+        if total == 0:
+            raise ValueError('No valid image files found.')
+
+        outdir = d / 'clean_images'
+        outdir.mkdir(parents=True, exist_ok=True)
+
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='images',
+            total=total,
+            processed=0,
+            downloaded=0,
+            failed=0,
+            missing=0,
+            percent=0,
+            message=f'Removing watermarks... 0 / {total}'
+        )
+
+        processed_count = 0
+        ok_count = 0
+        fallback_count = 0
+        failed_count = 0
+        summary_lines = [f'Inpaint radius: {radius}', '']
+        output_files = []
+
+        for src_path, out_stem in images:
+            try:
+                with Image.open(src_path) as raw_im:
+                    rgb_im = prepare_rgb_image(raw_im)
+                    box = resolve_watermark_box(form_params, rgb_im.width, rgb_im.height)
+                    cleaned, method = remove_watermark_from_pil(rgb_im, box, radius=radius)
+                    out_path = outdir / f'{out_stem}.jpg'
+                    cleaned.save(out_path, format='JPEG', quality=92, optimize=True)
+                    output_files.append(out_path)
+                    ok_count += 1
+                    if method != 'inpaint':
+                        fallback_count += 1
+                    summary_lines.append(
+                        f'{out_stem}.jpg | {method} | box={box[0]},{box[1]},{box[2]}x{box[3]}'
+                    )
+            except Exception as e:
+                failed_count += 1
+                summary_lines.append(f'{out_stem} | FAILED | {e}')
+
+            processed_count += 1
+            percent = round((processed_count / total) * 100) if total else 100
+            set_job_progress(
+                job_id,
+                status='processing',
+                phase='images',
+                total=total,
+                processed=processed_count,
+                downloaded=ok_count,
+                failed=failed_count,
+                missing=fallback_count,
+                percent=percent,
+                message=f'Removing watermarks... {processed_count} / {total}'
+            )
+
+        if not output_files:
+            raise ValueError('Could not process any image.')
+
+        if len(output_files) == 1:
+            single_out = output_files[0]
+            set_job_progress(
+                job_id,
+                status='completed',
+                phase='completed',
+                total=total,
+                processed=processed_count,
+                downloaded=ok_count,
+                failed=failed_count,
+                missing=fallback_count,
+                percent=100,
+                message='Completed',
+                zip=str(single_out),
+                download_name=single_out.name
+            )
+            return
+
+        summary_file = d / 'watermark_summary.txt'
+        summary_file.write_text('\n'.join(summary_lines), encoding='utf-8')
+        z = d / 'watermark_removed_images.zip'
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='zip',
+            total=total,
+            processed=total,
+            downloaded=ok_count,
+            failed=failed_count,
+            missing=fallback_count,
+            percent=100,
+            message='Creating ZIP...'
+        )
+        with zipfile.ZipFile(z, 'w', zipfile.ZIP_STORED) as zz:
+            for p in output_files:
+                zz.write(p, arcname=p.name)
+            zz.write(summary_file, arcname='watermark_summary.txt')
+
+        set_job_progress(
+            job_id,
+            status='completed',
+            phase='completed',
+            total=total,
+            processed=total,
+            downloaded=ok_count,
+            failed=failed_count,
+            missing=fallback_count,
+            percent=100,
+            message='Completed',
+            zip=str(z),
+            download_name='watermark_removed_images.zip'
+        )
+    except Exception as e:
+        shutil.rmtree(d, ignore_errors=True)
+        set_job_progress(job_id, status='failed', phase='failed', message=str(e), percent=0)
+
+
+@app.route('/tool/remove-watermark-image/start', methods=['POST'])
+def remove_watermark_image_start():
+    uploaded_files = request.files.getlist('files')
+    if not uploaded_files or not any(f.filename for f in uploaded_files):
+        return jsonify({'error': 'Upload image(s), folder, or ZIP file'}), 400
+
+    try:
+        radius = max(1, min(15, int(request.form.get('radius', '5') or 5)))
+        form_params = {
+            'wm_preset': request.form.get('wm_preset', 'custom'),
+            'wm_x': request.form.get('wm_x', '0.72'),
+            'wm_y': request.form.get('wm_y', '0.84'),
+            'wm_w': request.form.get('wm_w', '0.25'),
+            'wm_h': request.form.get('wm_h', '0.13'),
+        }
+    except ValueError:
+        return jsonify({'error': 'Invalid watermark box or radius values'}), 400
+
+    job_id = str(uuid.uuid4())
+    d = Path(tempfile.mkdtemp(prefix=f'quickconvert_{job_id}_'))
+    try:
+        images = collect_input_images(uploaded_files, d)
+        if not images:
+            raise ValueError('No supported images found in upload.')
+
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='queued',
+            total=len(images),
+            processed=0,
+            downloaded=0,
+            failed=0,
+            missing=0,
+            percent=0,
+            message='Upload completed',
+            dir=str(d),
+            zip=None,
+            download_name='watermark_removed_images.zip',
+            created_at=time.time()
+        )
+        thread = threading.Thread(
+            target=process_remove_watermark_image_job,
+            args=(job_id, images, d, form_params, radius),
+            daemon=True
+        )
+        thread.start()
+        return jsonify({
+            'jobId': job_id,
+            'downloadName': f'{images[0][1]}.jpg' if len(images) == 1 else 'watermark_removed_images.zip'
+        })
+    except Exception as e:
+        shutil.rmtree(d, ignore_errors=True)
+        with JOBS_LOCK:
+            JOBS.pop(job_id, None)
+        return jsonify({'error': str(e)}), 400
+
+
+def probe_video_size(video_path):
+    ffprobe = shutil.which('ffprobe')
+    if not ffprobe:
+        return None, None
+    try:
+        res = subprocess.run(
+            [
+                ffprobe, '-v', 'error',
+                '-select_streams', 'v:0',
+                '-show_entries', 'stream=width,height',
+                '-of', 'csv=p=0:s=x',
+                str(video_path)
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True
+        )
+        line = res.stdout.strip().splitlines()[0]
+        w_str, h_str = line.split('x', 1)
+        return int(w_str), int(h_str)
+    except Exception:
+        return None, None
+
+
+def process_remove_watermark_video_job(job_id, src_video, d, form_params):
+    try:
+        ffmpeg = shutil.which('ffmpeg')
+        if not ffmpeg:
+            raise RuntimeError('FFmpeg not found. Install locally with: brew install ffmpeg (Render/Docker includes it automatically).')
+
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='images',
+            total=1,
+            processed=0,
+            downloaded=0,
+            failed=0,
+            missing=0,
+            percent=20,
+            message='Reading video dimensions...'
+        )
+
+        vw, vh = probe_video_size(src_video)
+        if not vw or not vh:
+            raise RuntimeError('Could not read video dimensions. Ensure the file is a valid video.')
+
+        x, y, w, h = resolve_watermark_box(form_params, vw, vh)
+        # FFmpeg delogo requires a 1px border inside the video frame
+        x = max(1, min(vw - 3, x))
+        y = max(1, min(vh - 3, y))
+        w = max(2, min(vw - x - 1, w))
+        h = max(2, min(vh - y - 1, h))
+
+        out_path = d / f'{secure_filename(src_video.stem) or "video"}_nowm.mp4'
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='images',
+            total=1,
+            processed=0,
+            downloaded=0,
+            failed=0,
+            missing=0,
+            percent=45,
+            message='Removing watermark from video with FFmpeg...'
+        )
+
+        cmd = [
+            ffmpeg, '-y', '-i', str(src_video),
+            '-vf', f'delogo=x={x}:y={y}:w={w}:h={h}',
+            '-c:a', 'copy',
+            '-movflags', '+faststart',
+            str(out_path)
+        ]
+        res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if res.returncode != 0 or not out_path.exists():
+            err_tail = (res.stderr or '')[-300:].strip()
+            raise RuntimeError(f'FFmpeg failed: {err_tail or "Unknown error"}')
+
+        set_job_progress(
+            job_id,
+            status='completed',
+            phase='completed',
+            total=1,
+            processed=1,
+            downloaded=1,
+            failed=0,
+            missing=0,
+            percent=100,
+            message='Completed',
+            zip=str(out_path),
+            download_name=out_path.name
+        )
+    except Exception as e:
+        shutil.rmtree(d, ignore_errors=True)
+        set_job_progress(job_id, status='failed', phase='failed', message=str(e), percent=0)
+
+
+@app.route('/tool/remove-watermark-video/start', methods=['POST'])
+def remove_watermark_video_start():
+    uploaded_files = request.files.getlist('files')
+    if not uploaded_files or not uploaded_files[0].filename:
+        return jsonify({'error': 'Upload a video file (MP4, MOV, AVI, MKV, WEBM)'}), 400
+
+    orig_name = Path(uploaded_files[0].filename).name
+    ext = Path(orig_name).suffix.lower()
+    if ext not in VIDEO_EXTENSIONS:
+        return jsonify({'error': 'Unsupported video format. Use MP4, MOV, AVI, MKV or WEBM.'}), 400
+
+    form_params = {
+        'wm_preset': request.form.get('wm_preset', 'custom'),
+        'wm_x': request.form.get('wm_x', '0.72'),
+        'wm_y': request.form.get('wm_y', '0.84'),
+        'wm_w': request.form.get('wm_w', '0.25'),
+        'wm_h': request.form.get('wm_h', '0.13'),
+    }
+
+    job_id = str(uuid.uuid4())
+    d = Path(tempfile.mkdtemp(prefix=f'quickconvert_{job_id}_'))
+    try:
+        src_path = d / (secure_filename(orig_name) or f'input{ext}')
+        uploaded_files[0].save(src_path)
+        out_name = f'{src_path.stem}_nowm.mp4'
+
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='queued',
+            total=1,
+            processed=0,
+            downloaded=0,
+            failed=0,
+            missing=0,
+            percent=0,
+            message='Upload completed',
+            dir=str(d),
+            zip=None,
+            download_name=out_name,
+            created_at=time.time()
+        )
+        thread = threading.Thread(
+            target=process_remove_watermark_video_job,
+            args=(job_id, src_path, d, form_params),
+            daemon=True
+        )
+        thread.start()
+        return jsonify({'jobId': job_id, 'downloadName': out_name})
+    except Exception as e:
+        shutil.rmtree(d, ignore_errors=True)
+        with JOBS_LOCK:
+            JOBS.pop(job_id, None)
+        return jsonify({'error': str(e)}), 400
+
+
+def process_resize_image_job(job_id, images, d, target_w, target_h, out_format, keep_aspect, max_kb):
+    try:
+        total = len(images)
+        if total == 0:
+            raise ValueError('No valid image files found.')
+
+        outdir = d / 'resized_images'
+        outdir.mkdir(parents=True, exist_ok=True)
+        ext_map = {'JPEG': '.jpg', 'PNG': '.png', 'WEBP': '.webp'}
+        out_ext = ext_map.get(out_format, '.jpg')
+
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='images',
+            total=total,
+            processed=0,
+            downloaded=0,
+            failed=0,
+            missing=0,
+            percent=0,
+            message=f'Resizing images... 0 / {total}'
+        )
+
+        processed_count = 0
+        ok_count = 0
+        failed_count = 0
+        summary_lines = [f'Format: {out_format}', f'Keep aspect: {keep_aspect}', '']
+        output_files = []
+
+        for src_path, out_stem in images:
+            try:
+                with Image.open(src_path) as raw_im:
+                    im = prepare_rgb_image(raw_im) if out_format == 'JPEG' else ImageOps.exif_transpose(raw_im)
+                    if target_w and target_h:
+                        if keep_aspect:
+                            im.thumbnail((target_w, target_h), Image.Resampling.LANCZOS)
+                        else:
+                            im = im.resize((target_w, target_h), Image.Resampling.LANCZOS)
+                    elif target_w:
+                        new_h = max(1, int(round(im.height * (target_w / im.width))))
+                        im = im.resize((target_w, new_h), Image.Resampling.LANCZOS)
+                    elif target_h:
+                        new_w = max(1, int(round(im.width * (target_h / im.height))))
+                        im = im.resize((new_w, target_h), Image.Resampling.LANCZOS)
+
+                    out_path = outdir / f'{out_stem}{out_ext}'
+                    if out_format == 'JPEG':
+                        size_bytes, w, h, q = compress_pil_to_max_kb(im, max_kb, out_path, default_quality=88)
+                        summary_lines.append(f'{out_path.name} | {w}x{h} | {round(size_bytes / 1024, 1)} KB | q={q}')
+                    elif out_format == 'WEBP':
+                        im.save(out_path, format='WEBP', quality=85, method=4)
+                        summary_lines.append(f'{out_path.name} | {im.width}x{im.height} | {round(out_path.stat().st_size / 1024, 1)} KB')
+                    else:
+                        im.save(out_path, format='PNG', optimize=True)
+                        summary_lines.append(f'{out_path.name} | {im.width}x{im.height} | {round(out_path.stat().st_size / 1024, 1)} KB')
+                    output_files.append(out_path)
+                    ok_count += 1
+            except Exception as e:
+                failed_count += 1
+                summary_lines.append(f'{out_stem} | FAILED | {e}')
+
+            processed_count += 1
+            percent = round((processed_count / total) * 100) if total else 100
+            set_job_progress(
+                job_id,
+                status='processing',
+                phase='images',
+                total=total,
+                processed=processed_count,
+                downloaded=ok_count,
+                failed=failed_count,
+                missing=0,
+                percent=percent,
+                message=f'Resizing images... {processed_count} / {total}'
+            )
+
+        if not output_files:
+            raise ValueError('Could not resize any image.')
+
+        if len(output_files) == 1:
+            single_out = output_files[0]
+            set_job_progress(
+                job_id,
+                status='completed',
+                phase='completed',
+                total=total,
+                processed=processed_count,
+                downloaded=ok_count,
+                failed=failed_count,
+                missing=0,
+                percent=100,
+                message='Completed',
+                zip=str(single_out),
+                download_name=single_out.name
+            )
+            return
+
+        summary_file = d / 'resize_summary.txt'
+        summary_file.write_text('\n'.join(summary_lines), encoding='utf-8')
+        z = d / 'resized_images.zip'
+        with zipfile.ZipFile(z, 'w', zipfile.ZIP_STORED) as zz:
+            for p in output_files:
+                zz.write(p, arcname=p.name)
+            zz.write(summary_file, arcname='resize_summary.txt')
+
+        set_job_progress(
+            job_id,
+            status='completed',
+            phase='completed',
+            total=total,
+            processed=total,
+            downloaded=ok_count,
+            failed=failed_count,
+            missing=0,
+            percent=100,
+            message='Completed',
+            zip=str(z),
+            download_name='resized_images.zip'
+        )
+    except Exception as e:
+        shutil.rmtree(d, ignore_errors=True)
+        set_job_progress(job_id, status='failed', phase='failed', message=str(e), percent=0)
+
+
+@app.route('/tool/resize-image/start', methods=['POST'])
+def resize_image_start():
+    uploaded_files = request.files.getlist('files')
+    if not uploaded_files or not any(f.filename for f in uploaded_files):
+        return jsonify({'error': 'Upload image(s), folder, or ZIP file'}), 400
+
+    try:
+        raw_w = (request.form.get('width') or '').strip()
+        raw_h = (request.form.get('height') or '').strip()
+        target_w = max(16, min(8000, int(raw_w))) if raw_w else None
+        target_h = max(16, min(8000, int(raw_h))) if raw_h else None
+        out_format = (request.form.get('format') or 'JPEG').strip().upper()
+        if out_format not in ('JPEG', 'PNG', 'WEBP'):
+            out_format = 'JPEG'
+        keep_aspect = request.form.get('keep_aspect') == '1'
+        raw_max_kb = (request.form.get('max_kb') or '').strip()
+        max_kb = float(raw_max_kb) if raw_max_kb else None
+    except ValueError:
+        return jsonify({'error': 'Invalid resize dimensions or KB value'}), 400
+
+    job_id = str(uuid.uuid4())
+    d = Path(tempfile.mkdtemp(prefix=f'quickconvert_{job_id}_'))
+    try:
+        images = collect_input_images(uploaded_files, d)
+        if not images:
+            raise ValueError('No supported images found in upload.')
+
+        ext_map = {'JPEG': '.jpg', 'PNG': '.png', 'WEBP': '.webp'}
+        single_name = f'{images[0][1]}{ext_map[out_format]}'
+        set_job_progress(
+            job_id,
+            status='processing',
+            phase='queued',
+            total=len(images),
+            processed=0,
+            downloaded=0,
+            failed=0,
+            missing=0,
+            percent=0,
+            message='Upload completed',
+            dir=str(d),
+            zip=None,
+            download_name=single_name if len(images) == 1 else 'resized_images.zip',
+            created_at=time.time()
+        )
+        thread = threading.Thread(
+            target=process_resize_image_job,
+            args=(job_id, images, d, target_w, target_h, out_format, keep_aspect, max_kb),
+            daemon=True
+        )
+        thread.start()
+        return jsonify({
+            'jobId': job_id,
+            'downloadName': single_name if len(images) == 1 else 'resized_images.zip'
+        })
+    except Exception as e:
+        shutil.rmtree(d, ignore_errors=True)
+        with JOBS_LOCK:
+            JOBS.pop(job_id, None)
+        return jsonify({'error': str(e)}), 400
 
 
 def process_tool(slug):
@@ -973,8 +2172,8 @@ def process_tool(slug):
     if slug=='excel-to-csv':
         df=pd.read_excel(files[0]); out=d/'converted.csv'; df.to_csv(out,index=False); return send_path(out)
 
-    if slug == 'url-images':
-        raise ValueError('Use the URL image progress endpoint from this page.')
+    if slug in ('url-images', 'face', 'compress-image', 'remove-watermark-image', 'remove-watermark-video', 'resize-image'):
+        raise ValueError('Use the progress endpoint from this page.')
 
     raise ValueError('Tool not implemented')
 
