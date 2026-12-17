@@ -150,10 +150,28 @@ main {
 .card small {
   color: var(--muted);
 }
-footer {
+footer,
+.site-footer {
   text-align: center;
   color: var(--muted);
-  padding: 24px;
+  padding: 28px 20px 36px;
+  border-top: 1px solid var(--border);
+  margin-top: 24px;
+  background: rgba(255, 255, 255, 0.55);
+}
+.footer-credit {
+  margin: 0 0 6px;
+  font-size: 14px;
+  color: var(--text);
+}
+.footer-credit strong {
+  font-weight: 700;
+  color: var(--blue);
+}
+.footer-note {
+  margin: 0;
+  font-size: 12.5px;
+  color: var(--muted);
 }
 
 .tool-page {
