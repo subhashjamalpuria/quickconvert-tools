@@ -427,6 +427,7 @@ def process_url_images_job(job_id, src, d):
         imgdir = d / 'images'
         imgdir.mkdir(parents=True, exist_ok=True)
 
+        # failed = []
         failed = []
         used = {}
         missing_unique = list(dict.fromkeys(missing))
